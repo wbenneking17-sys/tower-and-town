@@ -39,8 +39,8 @@ describe('Larkspan Ford at the start', () => {
 describe('town numbers', () => {
   it('upkeep, level cost and hero needs', () => {
     expect(upkeep(1)).toBe(100);
-    expect(levelCost(2)).toBe(500);
-    expect(levelCost(3)).toBe(2700);
+    expect(levelCost(2)).toBe(5000);
+    expect(levelCost(3)).toBe(27000);
     expect(heroesNeeded(2)).toBe(3);
     expect(heroRoom(0)).toBe(2);
     expect(heroRoom(10)).toBe(22);
@@ -97,7 +97,7 @@ describe('a day in town', () => {
 
   it('an empty fountain drops the town a level, its newest buildings and their jobs', () => {
     const w = make();
-    w.town.reserve = 500 + 100;
+    w.town.reserve = 5000 + 100;
     w.setAssignment('brannoc', 'rest');
     w.endDay();
     expect(w.town.level).toBe(2);
@@ -105,6 +105,7 @@ describe('a day in town', () => {
     expect(w.election).not.toBeNull();
     w.castVote('isel');
     expect(w.mayor()).toBeTruthy();
+    w.day = 8; // past the new-town grace week
     w.town.reserve = 0;
     w.setAssignment('brannoc', 'rest');
     w.endDay();
@@ -116,7 +117,7 @@ describe('a day in town', () => {
   it('reaching level 2 brings the town hall, at least one more building, and an election everyone votes in', () => {
     for (const seed of [1, 2, 3, 4, 5]) {
       const w = make(seed);
-      w.town.reserve = 1300;
+      w.town.reserve = 5100;
       w.setAssignment('brannoc', 'rest');
       const rep = w.endDay();
       expect(rep.change?.to).toBe(2);
@@ -131,7 +132,7 @@ describe('a day in town', () => {
 
   it('new buildings bring jobs that out-of-work people fill', () => {
     const w = make(11);
-    w.town.reserve = 1300;
+    w.town.reserve = 5100;
     w.setAssignment('brannoc', 'rest');
     w.endDay();
     w.castVote('maud');
@@ -193,5 +194,31 @@ describe('the tower from town', () => {
     w.exitTower();
     expect(w.climbReports.some((r) => r.who === 'brannoc')).toBe(false);
     expect(w.person('brannoc').feelings[w.playerId]).toBeGreaterThan(before);
+  });
+
+  it('when every hero is gone, the new hero gets an id of their own', () => {
+    const w = make();
+    for (const p of w.heroes()) p.gone = 'fell';
+    w.phase = 'noHeroes';
+    w.awaitNewHero('Ash', 'm');
+    const ids = w.people.map((p) => p.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(w.player().name).toBe('Ash');
+    expect(w.player().gone).toBeUndefined();
+  });
+
+  it('a new town cannot lose a level in its first week', () => {
+    const w = make();
+    w.town.reserve = 0;
+    w.endDay();
+    expect(w.town.level).toBe(1);
+    w.day = 8;
+    w.town.reserve = 0;
+    w.endDay();
+    expect(w.town.level).toBe(0);
+  });
+
+  it('your party holds you from the start', () => {
+    expect(make().party).toEqual(['player']);
   });
 });

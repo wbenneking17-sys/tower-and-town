@@ -26,6 +26,8 @@ export const BEDTIME = 22 * 60;
 const BLOCKS = [9 * 60, 12 * 60, 15 * 60, 18 * 60, 21 * 60];
 /** Hours that pass outside while heroes are in the tower (morning to dinner). */
 export const OUTSIDE_HOURS = 9;
+/** A new town can't lose a level to a dry fountain in its first week. */
+export const GRACE_DAYS = 7;
 
 export type WorldPhase = 'town' | 'tower' | 'chooseHero' | 'noHeroes';
 
@@ -113,9 +115,9 @@ export function upkeep(level: number): number {
 
 /** Value left over after upkeep needed to reach a level: 300 x level squared. */
 export function levelCost(level: number): number {
-  // Level 2 comes quickly, in about a week of steady climbing; after that, 300 x level squared.
-  if (level === 2) return 500;
-  return 300 * level * level;
+  // Ten times the original curve: level 2 costs 5,000, then 3,000 x level squared.
+  if (level === 2) return 5000;
+  return 3000 * level * level;
 }
 
 /** A town needs more heroes than its level, and has room for only so many. */
@@ -196,12 +198,15 @@ export class World {
     // Everyone has a first impression of a hero who fell out of the tower in a burst of light.
     for (const p of w.people) if (!p.isPlayer) p.feelings[w.playerId] = Math.round(5 + p.personality.warmth * 10);
     w.restockMarket();
+    w.party = [w.playerId];
     return w;
   }
 
   /** The tower spawns a new hero. */
   private spawnHero(name: string, gender: Gender, isPlayer: boolean): Person {
-    const id = isPlayer ? 'player' : `hero-${this.day}-${this.rng.int(0, 99999)}`;
+    // Every person needs their own id: the first hero is 'player', anyone the tower sends later gets a fresh one.
+    let id = isPlayer && !this.people.some((q) => q.id === 'player') ? 'player' : `hero-${this.day}-${this.rng.int(0, 99999)}`;
+    while (this.people.some((q) => q.id === id)) id = `hero-${this.day}-${this.rng.int(0, 99999)}`;
     const p: Person = {
       id, name, gender, age: this.rng.int(19, 30) * DAYS_PER_YEAR, role: 'hero', job: 'hero', workplace: null,
       personality: randomPersonality(this.rng), proficiency: rollProficiency(this.rng, { hero: 0.7 }), coins: 10, mood: 60,
@@ -1050,7 +1055,9 @@ export class World {
     } else {
       short = true;
       this.town.reserve = 0;
-      if (this.town.level > 0) change = this.levelDown();
+      // A new town gets a buffer: the fountain can't drop it a level in its first week.
+      if (this.day <= GRACE_DAYS) this.notices.push(`The fountain ran dry, but ${this.town.name} holds on: new towns get ${GRACE_DAYS} days before they can lose a level (day ${this.day} of ${GRACE_DAYS}).`);
+      else if (this.town.level > 0) change = this.levelDown();
     }
     this.assignJobs();
     const departures = this.dailyPeople();
@@ -1363,6 +1370,12 @@ export class World {
       openingSeen: d.openingSeen, notices: d.notices,
       marketStock: d.marketStock ?? [], trader: d.trader ?? null, chest: d.chest ?? [], seenEnemies: d.seenEnemies ?? [], usedToday: d.usedToday ?? [],
     });
+    // Older saves could give a new hero the id of a dead one; give the dead their own ids again.
+    const seen = new Set<string>();
+    for (const p of [...w.people].reverse()) {
+      if (seen.has(p.id)) p.id = `${p.id}-old-${w.rng.int(0, 99999)}`;
+      seen.add(p.id);
+    }
     w.party = [w.playerId];
     return w;
   }

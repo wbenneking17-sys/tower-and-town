@@ -14,7 +14,7 @@ import { jobName } from './world/jobs';
 import type { JobId } from './world/jobs';
 import { feeling, feelingWord, moodWord, partnerOf, years } from './world/people';
 import type { Assignment, Gender, Person } from './world/people';
-import { BESTIARY, CHEST_SLOTS, DINNER, MEALS, SOAK_PRICE, SPAR_PRICE, TOWER_CLOSES, World, heroesNeeded, levelCost, upkeep } from './world/world';
+import { BESTIARY, CHEST_SLOTS, DINNER, GRACE_DAYS, MEALS, SOAK_PRICE, SPAR_PRICE, TOWER_CLOSES, World, heroesNeeded, levelCost, upkeep } from './world/world';
 import type { MealId } from './world/world';
 
 const side = document.getElementById('side')!;
@@ -729,7 +729,7 @@ function renderTownSide(): void {
     el('div', { class: 'small' }, `Fountain ${w.town.reserve} Value · upkeep ${dues} a night`),
     bar('gold', Math.max(0, w.town.reserve - dues), next),
     el('div', { class: 'tiny' }, `Level ${L + 1} needs ${next} left over after upkeep. Heroes: ${w.heroes().length} (the town needs more than ${L}).`),
-    w.town.reserve < dues ? el('div', { class: 'warn' }, `Short by ${dues - w.town.reserve}. Deposit before night or the town drops a level.`) : '',
+    w.town.reserve < dues ? el('div', { class: 'warn' }, w.day <= GRACE_DAYS ? `Short by ${dues - w.town.reserve}, but the town is new: it can't lose a level until after day ${GRACE_DAYS}.` : `Short by ${dues - w.town.reserve}. Deposit before night or the town drops a level.`) : '',
     w.heroes().length < heroesNeeded(L) ? el('div', { class: 'warn' }, `Only ${w.heroes().length} hero${w.heroes().length === 1 ? '' : 'es'}. The town needs at least ${heroesNeeded(L)}.`) : '',
   ));
 
