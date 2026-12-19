@@ -70,6 +70,17 @@ export interface Hero {
   equipment: Partial<Record<Slot, Item>>;
   inventory: Item[];
   coins: number;
+  /** Potions bought from an alchemist, drunk in the tower (at most 3 in all). */
+  potions?: { heal: number; mana: number };
+  /** Extra bag slots from a pack horse while climbing (the stables). */
+  bagExtra?: number;
+}
+
+export const MAX_POTIONS = 3;
+
+/** How many items the bag holds right now: 16, plus a pack horse's slots while climbing. */
+export function bagLimit(hero: Hero): number {
+  return INVENTORY_SLOTS + (hero.bagExtra ?? 0);
 }
 
 export function heroLevel(hero: Hero): number {
@@ -144,14 +155,14 @@ export function equip(hero: Hero, itemId: string): InvResult {
 export function unequip(hero: Hero, slot: Slot): InvResult {
   const item = hero.equipment[slot];
   if (!item) return { ok: false, reason: 'Nothing equipped there.' };
-  if (hero.inventory.length >= INVENTORY_SLOTS) return { ok: false, reason: 'Your bag is full (16 slots).' };
+  if (hero.inventory.length >= bagLimit(hero)) return { ok: false, reason: 'Your bag is full.' };
   delete hero.equipment[slot];
   hero.inventory.push(item);
   return { ok: true };
 }
 
 export function addToInventory(hero: Hero, item: Item): boolean {
-  if (hero.inventory.length >= INVENTORY_SLOTS) return false;
+  if (hero.inventory.length >= bagLimit(hero)) return false;
   hero.inventory.push(item);
   return true;
 }

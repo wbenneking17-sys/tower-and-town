@@ -48,6 +48,8 @@ export interface Item {
   rarity: Rarity;
   stats: Partial<Stats>;
   effects: ItemEffect[];
+  /** Improved once at a blacksmith. */
+  improved?: boolean;
 }
 
 export const INVENTORY_SLOTS = 16;

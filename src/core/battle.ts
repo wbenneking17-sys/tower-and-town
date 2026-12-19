@@ -1,12 +1,11 @@
-import { CLASSES, addToInventory, basicAttackRange, equip, heroLevel, moveTiles, totalStats } from './hero';
+import { CLASSES, addToInventory, bagLimit, basicAttackRange, equip, heroLevel, moveTiles, totalStats } from './hero';
 import type { AbilityDef, Hero, InvResult } from './hero';
-import { INVENTORY_SLOTS } from './types';
 import { generateItem } from './items';
 import { Rng } from './rng';
 import type { Item, Stats } from './types';
 import { SLOTS, ZERO_STATS } from './types';
 
-export type EnemyType = 'gloop' | 'needler' | 'brute' | 'bellWarden';
+export type EnemyType = 'gloop' | 'needler' | 'brute' | 'bellWarden' | 'shardling' | 'shard' | 'lanternmoth' | 'burrower';
 
 export interface Statuses {
   stun: number;
@@ -41,6 +40,8 @@ export interface Unit {
   bossTurns: number;
   /** The last hero to hit this enemy (the boss goes after them). */
   lastHitBy?: string;
+  /** A burrower underground: can't be hit until it surfaces. */
+  burrowed?: boolean;
 }
 
 export interface Point {
@@ -96,6 +97,10 @@ const ENEMY_NAMES: Record<EnemyType, string> = {
   needler: 'Needler',
   brute: 'Lump Brute',
   bellWarden: 'Bell Warden',
+  shardling: 'Shardling',
+  shard: 'Shard',
+  lanternmoth: 'Lanternmoth',
+  burrower: 'Burrower',
 };
 
 export interface HeroOptions {
@@ -153,6 +158,13 @@ export const ENEMY_TUNING: Record<EnemyType, { hitShare: number; hitsToKill: num
   needler: { hitShare: 0.055, hitsToKill: 2, range: 4, move: 3, defShare: 0.1 },
   brute: { hitShare: 0.095, hitsToKill: 5, range: 1, move: 3, defShare: 0.5 },
   bellWarden: { hitShare: 0.1, hitsToKill: 10, range: 1, move: 3, defShare: 0.4 },
+  /** Splits into two shards when it dies. */
+  shardling: { hitShare: 0.085, hitsToKill: 3.5, range: 1, move: 3, defShare: 0.3 },
+  shard: { hitShare: 0.05, hitsToKill: 1.2, range: 1, move: 4, defShare: 0.1 },
+  /** Heals other enemies instead of attacking when any are hurt. */
+  lanternmoth: { hitShare: 0.05, hitsToKill: 2.5, range: 3, move: 3, defShare: 0.1 },
+  /** Hides underground, then surfaces beside the least armored hero. */
+  burrower: { hitShare: 0.11, hitsToKill: 3.5, range: 1, move: 3, defShare: 0.3 },
 };
 
 /** How much weaker a floor's enemies are for each level the hero is above it. */
@@ -281,7 +293,7 @@ export class Battle {
       id, kind: 'enemy', name: ENEMY_NAMES[type], enemyType: type, isBoss: type === 'bellWarden', x, y,
       hp: e.hp, maxHp: e.hp, mp: 0, maxMp: 0, stats: e.stats, range: e.range, moveTiles: e.move,
       awake: false, statuses: { stun: 0, slow: 0, brace: false }, bossTurns: 0,
-      moved: false, acted: false, cooldowns: {}, usedThisFloor: [],
+      moved: false, acted: false, cooldowns: {}, usedThisFloor: [], burrowed: type === 'burrower',
     };
   }
 
@@ -419,7 +431,7 @@ export class Battle {
   heroAttack(targetId: string): boolean {
     const h = this.heroUnit();
     if (this.phase !== 'player' || h.acted || h.hp <= 0) return false;
-    const t = this.units.find((u) => u.id === targetId && u.hp > 0 && u.kind === 'enemy');
+    const t = this.units.find((u) => u.id === targetId && u.hp > 0 && u.kind === 'enemy' && !u.burrowed);
     if (!t || dist(h, t) > h.range) return false;
     h.acted = true;
     this.strike(h, t, h.stats.dmg, { label: 'attacks' });
@@ -435,7 +447,7 @@ export class Battle {
     if (a.target === 'enemy') {
       if (!target) return false;
       enemy = this.unitAt(target.x, target.y);
-      if (!enemy || enemy.kind !== 'enemy' || dist(h, enemy) > a.range) return false;
+      if (!enemy || enemy.kind !== 'enemy' || enemy.burrowed || dist(h, enemy) > a.range) return false;
     }
     if (a.target === 'tile') {
       if (!target || dist(h, target) > a.range || this.isWall(target.x, target.y)) return false;
@@ -461,7 +473,7 @@ export class Battle {
         this.push({ kind: 'info', unitId: h.id, text: `${h.name} braces for impact.` });
         break;
       case 'cleave': {
-        const adj = this.enemies().filter((e) => dist(h, e) === 1);
+        const adj = this.enemies().filter((e) => dist(h, e) === 1 && !e.burrowed);
         if (adj.length === 0) this.push({ kind: 'info', text: 'Cleave hits nothing.' });
         for (const e of adj) this.strike(h, e, wd, { label: 'cleaves' });
         break;
@@ -484,7 +496,7 @@ export class Battle {
         break;
       }
       case 'flare': {
-        const hits = this.enemies().filter((e) => dist(e, target!) <= 1);
+        const hits = this.enemies().filter((e) => dist(e, target!) <= 1 && !e.burrowed);
         if (hits.length === 0) this.push({ kind: 'info', text: 'Flare lights up empty floor.' });
         for (const e of hits) this.strike(h, e, Math.round((wd + mag) * 1.2), { label: 'flares', sureHit: true });
         break;
@@ -533,6 +545,24 @@ export class Battle {
     h.mp = Math.max(0, Math.min(h.maxMp, h.mp + Math.max(0, dMp)));
     h.range = basicAttackRange(hero);
     h.moveTiles = moveTiles(stats, hero.classId);
+  }
+
+  /** Drinks a potion (healing or mana): restores 40% and uses the hero's action. */
+  drinkPotion(kind: 'heal' | 'mana'): boolean {
+    const h = this.heroUnit();
+    const hero = this.hero;
+    if (this.phase !== 'player' || h.hp <= 0 || h.acted) return false;
+    if (!hero.potions || hero.potions[kind] <= 0) return false;
+    hero.potions[kind] -= 1;
+    h.acted = true;
+    if (kind === 'heal') this.heal(h, Math.round(h.maxHp * 0.4), 'A healing potion');
+    else {
+      const amount = Math.round(h.maxMp * 0.4);
+      h.mp = Math.min(h.maxMp, h.mp + amount);
+      this.push({ kind: 'heal', unitId: h.id, amount, text: `${h.name} drinks a mana potion (+${amount} MP).` });
+    }
+    this.afterHeroAction();
+    return true;
   }
 
   /** Ends the whole party's turn. */
@@ -616,6 +646,7 @@ export class Battle {
       return;
     }
     this.push({ kind: 'death', unitId: dead.id, text: `${dead.name} falls.` });
+    if (dead.enemyType === 'shardling') this.splitShards(dead);
     if (killer.kind === 'hero') {
       for (const e of itemEffects(this.heroOf(killer))) {
         if (e.kind === 'healOnKill' && this.rng.chance(e.chance)) this.heal(killer, e.amount, 'Your gear');
@@ -634,6 +665,22 @@ export class Battle {
     if (this.rng.chance(0.35)) this.giveLoot(finder, [generateItem(this.floor, this.rng)], 0);
     const coins = this.rng.int(0, 2 + this.floor);
     if (coins > 0) finder.coins += coins;
+  }
+
+  /** A dead shardling breaks into two shards on free tiles next to it. */
+  private splitShards(dead: Unit): void {
+    let n = 0;
+    for (const [dx, dy] of [[0, 0], ...DIRS]) {
+      if (n >= 2) break;
+      const p = { x: dead.x + dx, y: dead.y + dy };
+      if (p.x < 0 || p.y < 0 || p.x >= WIDTH || p.y >= HEIGHT || this.isWall(p.x, p.y)) continue;
+      if (this.units.some((u) => u.hp > 0 && u.x === p.x && u.y === p.y)) continue;
+      const shard = this.makeEnemy('shard', p.x, p.y, `${dead.id}-s${n}`);
+      shard.awake = true;
+      this.units.push(shard);
+      n++;
+    }
+    if (n) this.push({ kind: 'info', unitId: dead.id, text: `The Shardling cracks into ${n} shards!` });
   }
 
   private orbSpotNear(p: Point): Point {
@@ -676,7 +723,7 @@ export class Battle {
     for (const pile of this.piles) {
       if (dist(h, pile) > 1 || pile.items.length === 0) continue;
       const taken: Item[] = [];
-      while (pile.items.length && hero.inventory.length < INVENTORY_SLOTS) {
+      while (pile.items.length && hero.inventory.length < bagLimit(hero)) {
         const it = pile.items.shift()!;
         hero.inventory.push(it);
         taken.push(it);
@@ -800,8 +847,41 @@ export class Battle {
   }
 
   private enemyTurn(e: Unit, h: Unit): void {
+    if (e.enemyType === 'burrower' && e.burrowed) return this.burrowerTurn(e);
+    if (e.enemyType === 'lanternmoth' && this.mothHeal(e)) return;
     if (dist(e, h) > e.range) this.stepToward(e, h, e.range);
     if (dist(e, h) <= e.range) this.strike(e, h, e.stats.dmg, { label: 'hits' });
+  }
+
+  /** Surfaces next to the least armored hero (it can't attack the turn it comes up). */
+  private burrowerTurn(e: Unit): void {
+    const target = this.livingHeroes().sort((a, c) => a.stats.def - c.stats.def)[0];
+    if (!target) return;
+    let spot: Point | null = null;
+    for (const [dx, dy] of DIRS) {
+      const p = { x: target.x + dx, y: target.y + dy };
+      if (p.x < 0 || p.y < 0 || p.x >= WIDTH || p.y >= HEIGHT || this.isWall(p.x, p.y)) continue;
+      const occ = this.unitAt(p.x, p.y);
+      if (occ && occ.id !== e.id) continue;
+      spot = p;
+      break;
+    }
+    if (!spot) return;
+    const from = { x: e.x, y: e.y };
+    e.x = spot.x;
+    e.y = spot.y;
+    e.burrowed = false;
+    this.push({ kind: 'move', unitId: e.id, from, to: spot, text: `A Burrower bursts out of the floor beside ${target.name}!` });
+  }
+
+  /** Mends the most hurt other enemy in range. Returns true if it healed instead of attacking. */
+  private mothHeal(e: Unit): boolean {
+    const hurt = this.enemies().filter((o) => o !== e && o.hp < o.maxHp && dist(o, e) <= 3).sort((a, c) => a.hp / a.maxHp - c.hp / c.maxHp)[0];
+    if (!hurt) return false;
+    const amount = Math.max(1, Math.round(hurt.maxHp * 0.2));
+    hurt.hp = Math.min(hurt.maxHp, hurt.hp + amount);
+    this.push({ kind: 'heal', unitId: hurt.id, amount, text: `The Lanternmoth's glow mends ${hurt.name} for ${amount}.` });
+    return true;
   }
 
   /** The Bell Warden telegraphs a cross-shaped toll every third turn, then strikes it. */
@@ -940,7 +1020,9 @@ export function generateLayout(floor: number, rng: Rng): Layout {
     if (!boss) continue;
     const enemies: Layout['enemies'] = [{ type: 'bellWarden', ...boss, id: 'boss' }];
     const count = Math.min(5, 4 + Math.floor(floor / 10));
-    const pool: EnemyType[] = floor >= 3 ? ['gloop', 'needler', 'brute'] : ['gloop', 'needler'];
+    const pool: EnemyType[] = floor >= 5
+      ? ['gloop', 'needler', 'brute', 'shardling', 'lanternmoth', 'burrower']
+      : floor >= 3 ? ['gloop', 'needler', 'brute'] : ['gloop', 'needler'];
     let ok = true;
     for (let i = 0; i < count; i++) {
       const p = place(4, WIDTH - 4);

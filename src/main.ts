@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
 import type { AbilityDef, Hero } from './core/hero';
-import { CLASSES, canEquip, equip, heroLevel, totalStats, unequip, discard } from './core/hero';
+import { CLASSES, MAX_POTIONS, bagLimit, canEquip, equip, heroLevel, totalStats, unequip, discard } from './core/hero';
 import { describeEffect } from './core/items';
 import type { Battle } from './core/battle';
 import { enemyStats, mitigate } from './core/battle';
@@ -14,7 +14,7 @@ import { jobName } from './world/jobs';
 import type { JobId } from './world/jobs';
 import { feeling, feelingWord, moodWord, partnerOf, years } from './world/people';
 import type { Assignment, Gender, Person } from './world/people';
-import { DINNER, MEALS, TOWER_CLOSES, World, heroesNeeded, levelCost, upkeep } from './world/world';
+import { BESTIARY, CHEST_SLOTS, DINNER, MEALS, SOAK_PRICE, SPAR_PRICE, TOWER_CLOSES, World, heroesNeeded, levelCost, upkeep } from './world/world';
 import type { MealId } from './world/world';
 
 const side = document.getElementById('side')!;
@@ -546,12 +546,13 @@ function renderChoice(): void {
   showScreen(
     el('div', { class: 'story' },
       el('h1', {}, `Level ${c.level}: the mayor's choice`),
-      el('p', {}, 'As mayor, you choose which of these two buildings the town raises. The other one won\'t come this time.'),
+      el('p', {}, 'As mayor, you choose which of these two buildings the town raises. The other one won\'t come this time. You can also put it to a vote.'),
+      button('Put it to a town vote', () => { w.putChoiceToVote(); saveWorld(); render(); }),
       el('div', { class: 'stack' },
         ...c.options.map((id) => {
           const d = buildingDef(id);
           const jobs = Object.entries(d.jobs[0] ?? {}).map(([j, n]) => `${n} ${jobName(j as JobId).toLowerCase()}`).join(', ');
-          const b = button('', () => { w.choose(id); saveWorld(); render(); });
+          const b = button('', () => { w.choose(id); w.notices.push(`You choose the ${buildingDef(id).name}.`); saveWorld(); render(); });
           b.append(el('h2', {}, d.name), el('p', {}, d.description), el('div', { class: 'small muted' }, jobs ? `Jobs: ${jobs}` : 'No jobs'));
           return b;
         }),
@@ -569,7 +570,7 @@ function renderGear(): void {
   side.hidden = false;
   selectedIds = new Set([...selectedIds].filter((id) => hero.inventory.some((i) => i.id === id)));
   const bag = el('div', { class: 'bag' });
-  for (let i = 0; i < INVENTORY_SLOTS; i++) {
+  for (let i = 0; i < Math.max(INVENTORY_SLOTS, hero.inventory.length); i++) {
     const item = hero.inventory[i];
     if (!item) { bag.append(el('div', { class: 'slot empty' }, '')); continue; }
     const locked = !canEquip(hero, item);
@@ -646,17 +647,38 @@ function renderGear(): void {
     el('div', { class: 'cols' },
       el('div', { class: 'card' },
         el('h3', {}, `Bag ${hero.inventory.length}/${INVENTORY_SLOTS} · Value ${bagValue(hero)}`),
+        hero.inventory.length > INVENTORY_SLOTS ? el('div', { class: 'warn' }, `The pack horse carried ${hero.inventory.length - INVENTORY_SLOTS} extra. Deposit, sell, stash or discard down to ${INVENTORY_SLOTS} before your next climb.`) : '',
         bag,
         actions,
+        hero.potions && hero.potions.heal + hero.potions.mana > 0 ? el('div', { class: 'small' }, `Potions: ${hero.potions.heal} healing, ${hero.potions.mana} mana.`) : '',
         el('p', { class: 'tiny', style: 'margin-top:6px' }, 'Click items to select them. Hover for details. Depositing feeds the fountain and pleases the town.'),
       ),
       el('div', { class: 'stack' },
         el('div', { class: 'card' }, el('h3', {}, 'Equipped'), equipList),
+        w.hasBuilding('armory') ? chestCard(w, hero, sel) : '',
         el('div', { class: 'card' }, el('h3', {}, `${CLASSES[hero.classId].name}, level ${heroLevel(hero)}`), statBlock(totalStats(hero))),
       ),
     ),
   );
   renderTownSide();
+}
+
+/** The armory's town chest: stash selected bag items, take items back. */
+function chestCard(w: World, hero: Hero, sel: Item[]): HTMLElement {
+  const card = el('div', { class: 'card stack tight' }, el('h3', {}, `Town chest ${w.chest.length}/${CHEST_SLOTS}`));
+  card.append(button(sel.length ? `Stash ${sel.length} selected` : 'Stash (select items in your bag)', () => {
+    let n = 0;
+    for (const i of sel) if (w.stash(i.id)) n++;
+    message = n ? `You stash ${n} item${n === 1 ? '' : 's'} in the armory.` : 'The chest is full.';
+    selectedIds.clear();
+    saveWorld();
+    render();
+  }, { cls: 'small', disabled: !sel.length }));
+  for (const item of w.chest) {
+    card.append(itemRow(item, hero, 'Take', () => { message = w.unstash(item.id) ? '' : 'Your bag is full.'; saveWorld(); render(); }, { disabled: hero.inventory.length >= INVENTORY_SLOTS }));
+  }
+  if (!w.chest.length) card.append(el('div', { class: 'tiny' }, 'Empty. Any hero of the town can use it.'));
+  return card;
 }
 
 // ---------- journal ----------
@@ -797,6 +819,9 @@ function personPanel(w: World, p: Person): HTMLElement {
       }, { cls: 'small', disabled: !court.ok || !w.canAct(60) || bond === 'spouse', title: court.reason ?? '' })
       : '',
   ));
+  if (w.hasBuilding('bathhouse') && !p.isPlayer && w.time >= 17 * 60 && w.workerSkill('bathhouse', 'attendant') !== null) {
+    box.append(button(`Soak at the bathhouse together (1h, ${SOAK_PRICE * 2}c)`, () => { dialogue = [w.soak(p.id)]; learned = []; saveWorld(); render(); }, { cls: 'small', disabled: me.coins < SOAK_PRICE * 2 || !w.canAct(60) }));
+  }
   const hero = w.playerHero();
   if (hero.inventory.length) {
     const sel = el('select', { class: 'small' }, ...hero.inventory.map((i) => el('option', { value: i.id }, `${i.name} (V${i.value})`)));
@@ -856,7 +881,119 @@ function buildingPanel(w: World, defId: string): HTMLElement {
       ))
       : [el('div', { class: 'tiny' }, 'No jobs here.')]),
     Object.keys(jobSlots(b)).length ? el('div', { class: 'tiny' }, 'Job slots grow as the building levels up with the town.') : '',
+    services(w, defId),
   );
+}
+
+/** Shows a service result and redraws. */
+function serviceDone(text: string): void {
+  message = text;
+  saveWorld();
+  render();
+}
+
+function itemRow(item: Item, hero: Hero, label: string, onClick: () => void, opts: { disabled?: boolean; title?: string } = {}): HTMLElement {
+  const name = withTooltip(el('span', { class: item.rarity === 'rare' ? 'rare-text small' : 'small' }, `${item.name} (${SLOT_LABELS[item.slot]}, F${item.floor})`), item, hero);
+  return el('div', { class: 'row spread' }, name, button(label, onClick, { cls: 'small', ...opts }));
+}
+
+/** What you can do at a building. Every service needs someone working there. */
+function services(w: World, defId: string): HTMLElement | string {
+  const me = w.player();
+  const hero = w.playerHero();
+  const box = el('div', { class: 'stack tight service' });
+  const closed = (job: string) => box.append(el('div', { class: 'tiny' }, `Nobody works here as ${job} yet, so it's closed.`));
+  switch (defId) {
+    case 'inn': {
+      box.append(el('div', { class: 'tiny' }, `Breakfast for your party is in the Today panel. The cook's skill, smoked eel, goat cheese and honey all make meals stronger.`));
+      break;
+    }
+    case 'market': {
+      if (w.workerSkill('market', 'stallkeeper') === null) { closed('a stallkeeper'); break; }
+      box.append(el('h3', {}, 'For sale today'));
+      if (!w.marketStock.length) box.append(el('div', { class: 'tiny' }, 'Sold out until tomorrow.'));
+      for (const item of w.marketStock) {
+        const price = w.buyPrice(item);
+        box.append(itemRow(item, hero, `Buy ${price}c`, () => { const r = w.buy(item.id); serviceDone(r.ok ? `Bought the ${item.name}.` : r.reason ?? ''); }, { disabled: me.coins < price }));
+      }
+      box.append(el('div', { class: 'tiny' }, 'Sell gear from your bag (Gear and bag) for 60% of its Value in coins.'));
+      break;
+    }
+    case 'blacksmith': {
+      if (w.workerSkill('blacksmith', 'smith') === null) { closed('a smith'); break; }
+      box.append(el('h3', {}, 'Improve gear (once per item, 1h)'));
+      const items = [...SLOTS.map((sl) => hero.equipment[sl]), ...hero.inventory].filter((i): i is Item => !!i && !i.improved);
+      if (!items.length) box.append(el('div', { class: 'tiny' }, 'Nothing left to improve.'));
+      for (const item of items.slice(0, 10)) {
+        const cost = w.improveCost(item);
+        box.append(itemRow(item, hero, `${cost}c`, () => { const r = w.improve(item.id); serviceDone(r.ok ? r.text ?? '' : r.reason ?? ''); }, { disabled: me.coins < cost || !w.canAct(60) }));
+      }
+      break;
+    }
+    case 'armory': {
+      box.append(el('div', { class: 'tiny' }, `The town chest holds ${w.chest.length}/${CHEST_SLOTS}. Use it from Gear and bag.`));
+      break;
+    }
+    case 'alchemist': {
+      if (w.workerSkill('alchemist', 'alchemist') === null) { closed('an alchemist'); break; }
+      const pot = hero.potions ?? { heal: 0, mana: 0 };
+      const price = w.potionPrice();
+      box.append(el('div', { class: 'small' }, `You carry ${pot.heal} healing and ${pot.mana} mana (at most ${MAX_POTIONS}). Each restores 40% in the tower and uses your Action.`));
+      box.append(el('div', { class: 'row' },
+        button(`Healing potion ${price}c`, () => { const r = w.buyPotion('heal'); serviceDone(r.ok ? 'You tuck a healing potion into your belt.' : r.reason ?? ''); }, { cls: 'small', disabled: me.coins < price }),
+        button(`Mana potion ${price}c`, () => { const r = w.buyPotion('mana'); serviceDone(r.ok ? 'You tuck a mana potion into your belt.' : r.reason ?? ''); }, { cls: 'small', disabled: me.coins < price }),
+      ));
+      if (w.workerSkill('herbalistGarden', 'herbalist') !== null) box.append(el('div', { class: 'tiny' }, 'Herbs from the garden make potions cheaper.'));
+      break;
+    }
+    case 'herbalistGarden': {
+      box.append(el('div', { class: 'tiny' }, 'Supplies the alchemist: potions cost less while someone tends the garden.'));
+      break;
+    }
+    case 'palisade': {
+      const c = w.canSpar();
+      box.append(el('h3', {}, 'Training yard'));
+      box.append(button(`Spar before climbing (1h, ${SPAR_PRICE}c)`, () => serviceDone(w.spar()), { cls: 'small', disabled: !c.ok, title: c.reason ?? 'A damage bonus until you leave the tower.' }));
+      if (!c.ok && c.reason) box.append(el('div', { class: 'tiny' }, c.reason));
+      break;
+    }
+    case 'bathhouse': {
+      if (w.workerSkill('bathhouse', 'attendant') === null) { closed('an attendant'); break; }
+      box.append(button(`Soak alone (1h, ${SOAK_PRICE}c)`, () => serviceDone(w.soak(null)), { cls: 'small', disabled: w.time < 17 * 60 || me.coins < SOAK_PRICE }));
+      box.append(el('div', { class: 'tiny' }, 'Open from 17:00. To bring someone, use their panel.'));
+      break;
+    }
+    case 'library': {
+      if (w.workerSkill('library', 'librarian') === null) { closed('a librarian'); break; }
+      box.append(button('Read the town records (1h)', () => serviceDone(w.readRecords()), { cls: 'small', disabled: w.usedToday.includes('library') || !w.canAct(60), title: 'Learn one person\'s hidden best job. Once a day.' }));
+      box.append(el('h3', {}, 'Bestiary'));
+      if (!w.seenEnemies.length) box.append(el('div', { class: 'tiny' }, 'Nothing yet. Climb, and the librarian writes down what you meet.'));
+      for (const id of w.seenEnemies) box.append(el('div', { class: 'tiny' }, BESTIARY[id] ?? id));
+      break;
+    }
+    case 'arcaneStudy': {
+      if (w.workerSkill('arcaneStudy', 'researcher') === null) { closed('a researcher'); break; }
+      box.append(el('div', { class: 'tiny' }, `Lumens gain +${2 * Math.max(1, w.town.level)} Magic Power in the tower while someone researches here.`));
+      box.append(button('Study the lenses (1h)', () => serviceDone(w.study()), { cls: 'small', disabled: w.usedToday.includes('arcane') || !w.canAct(60), title: 'Reveals something hidden about someone. Once a day.' }));
+      break;
+    }
+    case 'stables': {
+      box.append(el('div', { class: 'tiny' }, w.workerSkill('stables', 'stablehand') !== null ? 'A pack horse waits at the tower door: 4 extra bag slots while you climb. Unload down to 16 before your next climb.' : 'No stablehand yet, so no pack horse.'));
+      break;
+    }
+    case 'ferryLanding': {
+      box.append(el('div', { class: 'tiny' }, 'Now and then a travelling trader comes over with something rare. Watch the Today panel.'));
+      break;
+    }
+    case 'chalkQuarry': box.append(el('div', { class: 'tiny' }, 'Quarried stone: buildings age twice as fast with each town level, and age means a bigger work boost.')); break;
+    case 'greatWatermill': box.append(el('div', { class: 'tiny' }, `Its grain deal adds ${15 * Math.max(1, w.town.level)} Value to the fountain every night while a miller works it.`)); break;
+    case 'eelSmokehouse': box.append(el('div', { class: 'tiny' }, 'Smoked eel lets the inn serve a hearty meal with a bigger Rest Bonus.')); break;
+    case 'watermill': box.append(el('div', { class: 'tiny' }, 'Flaxseed bread: every inn meal costs 1 coin less per person.')); break;
+    case 'goatPens': case 'beehives': box.append(el('div', { class: 'tiny' }, 'Adds to the inn\'s table: meals give 10% more Rest Bonus.')); break;
+    case 'rettingPond': case 'linenWeavery': case 'linenHall': box.append(el('div', { class: 'tiny' }, 'Padded linen armor shows up at the market: solid, cheap, never the best.')); break;
+    default: return '';
+  }
+  return box;
 }
 
 function todayPanel(w: World): HTMLElement {
@@ -869,7 +1006,7 @@ function todayPanel(w: World): HTMLElement {
       const rb = w.restBonus();
       box.append(el('div', { class: 'good' }, `Ate the ${MEALS[w.ateToday].name.toLowerCase()}: +${rb.hp} HP, +${rb.mp} MP, +${rb.def} Def until you leave the tower.`));
     } else {
-      box.append(el('div', { class: 'row' }, ...(Object.keys(MEALS) as MealId[]).map((m) => button(`${MEALS[m].name.replace(/ \(.*\)/, '')}: ${w.mealPrice(m)}c`, () => {
+      box.append(el('div', { class: 'row' }, ...w.meals().map((m: MealId) => button(`${MEALS[m].name.replace(/ \(.*\)/, '')}: ${w.mealPrice(m)}c`, () => {
         const r = w.eat(m);
         message = r.ok ? '' : r.reason ?? '';
         saveWorld();
@@ -877,6 +1014,13 @@ function todayPanel(w: World): HTMLElement {
       }, { cls: 'small', disabled: !w.canEat() || w.player().coins < w.mealPrice(m), title: `Breakfast at the inn for the party (${party.length}). Rest Bonus until you leave the tower.` }))));
     }
   }
+  // a travelling trader
+  if (w.trader) {
+    const t = w.trader;
+    const price = w.traderPrice(t);
+    box.append(el('div', { class: 'notice' }, 'A trader off the ferry is selling: ', itemRow(t, w.playerHero(), `Buy ${price}c`, () => { const r = w.buy(t.id, 'trader'); message = r.ok ? `You buy the ${t.name}.` : r.reason ?? ''; saveWorld(); render(); }, { disabled: w.player().coins < price })));
+  }
+  if (w.sparBonus()) box.append(el('div', { class: 'good' }, `Sparred: +${w.sparBonus()} Damage until you leave the tower.`));
   // the climb
   const can = w.canEnterTower();
   box.append(el('div', { class: 'small' }, `Party: ${party.map((p) => (p.isPlayer ? 'you' : first(p))).join(', ')}${party.length < 4 ? ' (ask heroes to join from their panel)' : ''}`));
@@ -933,7 +1077,7 @@ function battleBag(b: Battle): HTMLElement {
   const box = el('details', { class: 'battle-bag' });
   if (bagOpen) box.setAttribute('open', '');
   box.addEventListener('toggle', () => { bagOpen = box.open; });
-  box.append(el('summary', {}, `${hero.name.split(' ')[0]}'s bag: ${hero.inventory.length}/${INVENTORY_SLOTS}, ${wearable.length} wearable`));
+  box.append(el('summary', {}, `${hero.name.split(' ')[0]}'s bag: ${hero.inventory.length}/${bagLimit(hero)}, ${wearable.length} wearable`));
   if (!hero.inventory.length) box.append(el('div', { class: 'muted' }, 'Empty.'));
   else box.append(el('div', { class: 'kbd' }, st.usable ? (st.costsAction ? 'Equipping takes this hero\'s action while enemies hunt you.' : 'No one is hunting you, so equipping is free.') : (st.reason ?? '')));
   const list = el('div', { class: 'bag-list' });
@@ -966,6 +1110,16 @@ function doorWarning(b: Battle): HTMLElement {
   const text = `On floor ${b.floor + 1}, a gloop hits ${parts.map((x) => `${x.name} for about ${x.hit}`).join(', ')}.`;
   const danger = worst && (worst.share >= 0.2 || worst.hit * 3 >= worst.hp);
   return el('div', { class: danger ? 'warn' : 'tiny', style: 'flex-basis:100%' }, danger ? `${text} ${worst.name} would not last long. Equip what you found, or go home.` : text);
+}
+
+function potionRow(b: Battle): HTMLElement | string {
+  const pot = b.hero.potions;
+  if (!pot || pot.heal + pot.mana === 0) return '';
+  const h = b.heroUnit();
+  return el('div', { class: 'row' },
+    pot.heal ? button(`Healing potion (${pot.heal})`, () => { message = ''; act(() => b.drinkPotion('heal')); }, { cls: 'small', disabled: h.acted, title: 'Restore 40% HP. Uses your Action.' }) : '',
+    pot.mana ? button(`Mana potion (${pot.mana})`, () => { message = ''; act(() => b.drinkPotion('mana')); }, { cls: 'small', disabled: h.acted, title: 'Restore 40% MP. Uses your Action.' }) : '',
+  );
 }
 
 function renderBattle(): void {
@@ -1045,6 +1199,7 @@ function renderBattle(): void {
     message ? el('div', { class: 'small', style: 'color:#ffcf7a' }, message) : '',
     selectedAbility ? el('div', { class: 'small', style: 'color:#e2b45a' }, `Choose a target for ${selectedAbility.name} (Esc to cancel).`) : '',
     h.hp > 0 && b.phase === 'player' ? abil : '',
+    h.hp > 0 && b.phase === 'player' ? potionRow(b) : '',
     battleBag(b),
     controls,
     el('div', { class: 'tiny' }, 'Blue orb: the way out, losing today\'s finds. Gold orb: appears when the boss falls; step on it to clear the floor.'),

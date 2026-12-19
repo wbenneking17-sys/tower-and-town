@@ -8,7 +8,7 @@ export function smartHeroAct(b: Battle): void {
   const h = b.heroUnit();
   const cls = b.hero.classId;
   const danger = new Set(b.telegraph.map(key));
-  const awake = b.enemies().filter((e) => e.awake);
+  const awake = b.enemies().filter((e) => e.awake && !e.burrowed);
   const ab = (id: string) => b.abilities().find((a) => a.id === id)!;
   const usable = (id: string) => b.abilityStatus(ab(id)).usable;
 
@@ -19,14 +19,16 @@ export function smartHeroAct(b: Battle): void {
   };
   const attackFrom = (pos: Point): Unit | undefined => {
     const range = cls === 'lumen' && usable('lightLance') ? Math.max(4, h.range) : h.range;
-    return b.enemies().filter((e) => dist(pos, e) <= range).sort((a, c) => a.hp - c.hp)[0];
+    // Lanternmoths first (they heal the rest), then the weakest. Burrowed ones can't be hit.
+    return b.enemies().filter((e) => !e.burrowed && dist(pos, e) <= range)
+      .sort((a, c) => Number(c.enemyType === 'lanternmoth') - Number(a.enemyType === 'lanternmoth') || a.hp - c.hp)[0];
   };
   const doAttack = (): boolean => {
     if (b.heroActed || b.phase !== 'player') return false;
     if (tryHeal()) return true;
     if (cls === 'lumen' && usable('flare')) {
       for (const e of b.enemies()) {
-        if (dist(h, e) <= 5 && b.enemies().filter((o) => dist(o, e) <= 1).length >= 2) return b.useAbility('flare', e);
+        if (!e.burrowed && dist(h, e) <= 5 && b.enemies().filter((o) => !o.burrowed && dist(o, e) <= 1).length >= 2) return b.useAbility('flare', e);
       }
     }
     const t = attackFrom(h);
@@ -67,7 +69,7 @@ export function smartHeroAct(b: Battle): void {
     if (!waitForThem) b.heroMove(best.x, best.y);
     if (b.phase === 'player') doAttack();
   } else if (awake.length === 0) {
-    const target = b.enemies().sort((a, c) => dist(h, a) - dist(h, c))[0];
+    const target = b.enemies().filter((e) => !e.burrowed).sort((a, c) => dist(h, a) - dist(h, c))[0];
     if (target) {
       const best = opts.sort((a, c) => dist(a, target) - dist(c, target))[0];
       if (best && dist(best, target) < dist(h, target)) b.heroMove(best.x, best.y);

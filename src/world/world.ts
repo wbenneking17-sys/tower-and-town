@@ -1,11 +1,12 @@
 import { smartTurn } from '../core/autoplay';
 import { Battle, newTrip } from '../core/battle';
 import type { HeroOptions, Trip } from '../core/battle';
-import { CLASSES, canEquip, discard, equip, heroLevel, newHero, totalStats } from '../core/hero';
+import { CLASSES, MAX_POTIONS, canEquip, discard, equip, heroLevel, newHero, totalStats } from '../core/hero';
+import { generateItem } from '../core/items';
 import type { Hero, HeroClassId } from '../core/hero';
 import { Rng } from '../core/rng';
 import type { Item, Stats } from '../core/types';
-import { SLOTS } from '../core/types';
+import { INVENTORY_SLOTS, SLOTS } from '../core/types';
 import { ageBoost, buildingDef, jobSlots, pickBuilding, RARITY_WEIGHT, rollExtraBuildings } from './buildings';
 import type { Building } from './buildings';
 import { rollMoment } from './events';
@@ -76,9 +77,27 @@ export interface ClimbReport {
 }
 
 export const MEALS = {
-  eelSupper: { name: 'Eel supper', price: 3, mult: 1, ingredients: ['smoked eel'] },
-  fordPlatter: { name: 'Ford platter (eel, flaxseed bread, watercress)', price: 8, mult: 1.6, ingredients: ['smoked eel', 'flaxseed', 'watercress'] },
+  eelSupper: { name: 'Eel supper', price: 3, mult: 1, needs: null },
+  heartyEel: { name: 'Hearty smoked eel', price: 6, mult: 1.35, needs: 'eelSmokehouse' },
+  fordPlatter: { name: 'Ford platter (eel, flaxseed bread, watercress)', price: 8, mult: 1.6, needs: null },
 } as const;
+
+/** What each enemy is, for the library's bestiary. */
+export const BESTIARY: Record<string, string> = {
+  gloop: 'Gloop: a sloshing blob that rolls at whoever wears the least armor in reach.',
+  needler: 'Needler: shoots from 4 tiles away at the least armored hero it can reach. Fragile up close.',
+  brute: 'Lump Brute: slow, thick-skinned, hits hard. Goes for whoever is closest.',
+  bellWarden: 'Bell Warden: the floor boss. Every third turn it raises its bell and marks a cross of tiles; get out of them. It chases whoever hit it last.',
+  shardling: 'Shardling: cracks into two quick shards when it dies. Have something left for them.',
+  shard: 'Shard: a fast, fragile piece of a shardling.',
+  lanternmoth: 'Lanternmoth: mends other monsters instead of attacking whenever one is hurt. Kill it first.',
+  burrower: 'Burrower: hides under the floor where nothing can touch it, then bursts up beside the least armored hero.',
+};
+
+export const POTION_PRICE = 10;
+export const SPAR_PRICE = 3;
+export const SOAK_PRICE = 2;
+export const CHEST_SLOTS = 20;
 export type MealId = keyof typeof MEALS;
 
 /** 1 to 2 tower hours per floor near your level, much less far below it. */
@@ -150,6 +169,16 @@ export class World {
   openingSeen = false;
   /** Short notices to show the player next (deaths, promotions, retirements). */
   notices: string[] = [];
+  /** Today's gear at the market. */
+  marketStock: Item[] = [];
+  /** A travelling trader off the ferry, when one is in town. */
+  trader: Item | null = null;
+  /** The armory's shared town chest. */
+  chest: Item[] = [];
+  /** Enemy types the town's heroes have met (the library's bestiary). */
+  seenEnemies: string[] = [];
+  /** Once-a-day services already used today. */
+  usedToday: string[] = [];
 
   private constructor(seed: number) {
     this.seed = seed >>> 0;
@@ -166,6 +195,7 @@ export class World {
     w.people.push(w.spawnHero(name, gender, true));
     // Everyone has a first impression of a hero who fell out of the tower in a burst of light.
     for (const p of w.people) if (!p.isPlayer) p.feelings[w.playerId] = Math.round(5 + p.personality.warmth * 10);
+    w.restockMarket();
     return w;
   }
 
@@ -418,8 +448,14 @@ export class World {
     return this.party.map((id) => this.person(id)).filter((p) => !p.gone && p.hero);
   }
 
+  /** Meals the inn can serve today. */
+  meals(): MealId[] {
+    return (Object.keys(MEALS) as MealId[]).filter((m) => !MEALS[m].needs || this.workerSkill(MEALS[m].needs!, 'smoker') !== null);
+  }
+
   mealPrice(m: MealId): number {
-    return MEALS[m].price * this.partyPeople().length;
+    const each = Math.max(1, MEALS[m].price - (this.workerSkill('watermill', 'miller') !== null ? 1 : 0));
+    return each * this.partyPeople().length;
   }
 
   canEat(): boolean {
@@ -429,6 +465,7 @@ export class World {
   /** Breakfast at the inn for the whole party. Its Rest Bonus lasts until you leave the tower. */
   eat(m: MealId): { ok: boolean; reason?: string } {
     if (!this.canEat()) return { ok: false, reason: 'Not now.' };
+    if (!this.meals().includes(m)) return { ok: false, reason: 'The inn can\'t make that.' };
     const price = this.mealPrice(m);
     const me = this.player();
     if (me.coins < price) return { ok: false, reason: `You need ${price} coins.` };
@@ -443,9 +480,254 @@ export class World {
   restBonus(): Partial<Stats> {
     if (!this.ateToday) return {};
     const inn = this.building('inn');
-    const mult = MEALS[this.ateToday].mult * (inn ? ageBoost(inn) : 1);
+    const cook = this.workerSkill('inn', 'cook', 'innkeeper') ?? 0.3;
+    const extras = (this.workerSkill('goatPens', 'goatherd') !== null ? 0.1 : 0) + (this.workerSkill('beehives', 'beekeeper') !== null ? 0.1 : 0);
+    const mult = MEALS[this.ateToday].mult * (inn ? ageBoost(inn) : 1) * (0.85 + cook * 0.3) * (1 + extras);
     const L = Math.max(1, this.town.level);
     return { hp: Math.round(10 * L * mult), mp: Math.round(5 * L * mult), def: Math.round(2 * L * mult) };
+  }
+
+  // ---------- building services ----------
+
+  /** How good the best worker of a job at a building is (0..1), or null if no one works it. */
+  workerSkill(defId: string, ...jobs: JobId[]): number | null {
+    if (!this.hasBuilding(defId)) return null;
+    const ws = this.living().filter((p) => p.workplace === defId && p.job && jobs.includes(p.job));
+    if (!ws.length) return null;
+    return Math.max(...ws.map((p) => p.proficiency[p.job!]));
+  }
+
+  /** Who works a service, by name, for flavor. */
+  workerName(defId: string, ...jobs: JobId[]): string | null {
+    const ws = this.living().filter((p) => p.workplace === defId && p.job && jobs.includes(p.job)).sort((a, b) => b.proficiency[b.job!] - a.proficiency[a.job!]);
+    return ws[0] ? ws[0].name.split(' ')[0] : null;
+  }
+
+  private payWorkers(defId: string, jobs: JobId[], coins: number): void {
+    const ws = this.living().filter((p) => p.workplace === defId && p.job && jobs.includes(p.job));
+    if (!ws.length) return;
+    const each = Math.floor(coins / ws.length);
+    ws.forEach((p, i) => { p.coins += each + (i < coins - each * ws.length ? 1 : 0); });
+  }
+
+  private spendCoins(n: number): boolean {
+    const me = this.player();
+    if (me.coins < n) return false;
+    me.coins -= n;
+    return true;
+  }
+
+  /** The bathhouse: an evening soak, alone or with someone. */
+  soak(withId: string | null): string {
+    if (!this.hasBuilding('bathhouse')) return 'There is no bathhouse.';
+    if (this.workerSkill('bathhouse', 'attendant') === null) return 'No attendant is working the bathhouse.';
+    if (this.time < 17 * 60) return 'The baths open at 17:00.';
+    if (!this.canAct(60)) return 'It is too late for that.';
+    const price = SOAK_PRICE * (withId ? 2 : 1);
+    if (!this.spendCoins(price)) return `You need ${price} coins.`;
+    this.payWorkers('bathhouse', ['attendant'], price);
+    this.spend(60);
+    const me = this.player();
+    me.mood = Math.min(100, me.mood + 10);
+    if (!withId) return 'You soak until the ache of the tower leaves your shoulders.';
+    const p = this.person(withId);
+    p.mood = Math.min(100, p.mood + 10);
+    adjustFeeling(p, me.id, 4 + p.personality.warmth * 4);
+    adjustFeeling(me, p.id, 4);
+    return `You and ${p.name.split(' ')[0]} soak in the warm water and talk about nothing in particular.`;
+  }
+
+  /** Market price to buy an item. */
+  buyPrice(item: Item): number {
+    return Math.max(2, Math.round(item.value * 1.5));
+  }
+
+  /** Restocks the market: a few pieces from floors up to the town level, plus padded linen if the town makes it. */
+  restockMarket(): void {
+    this.marketStock = [];
+    if (!this.hasBuilding('market') || this.workerSkill('market', 'stallkeeper') === null) return;
+    const top = Math.max(1, this.town.level);
+    const n = 3 + Math.round((this.workerSkill('market', 'stallkeeper') ?? 0) * 2);
+    for (let i = 0; i < n; i++) this.marketStock.push(generateItem(this.rng.int(1, top), this.rng));
+    if (this.hasBuilding('rettingPond') || this.hasBuilding('linenWeavery') || this.hasBuilding('linenHall')) {
+      const pieces = this.hasBuilding('linenHall') ? 3 : this.hasBuilding('linenWeavery') ? 2 : 1;
+      for (let i = 0; i < pieces; i++) this.marketStock.push(paddedLinen(top, this.rng));
+    }
+  }
+
+  buy(itemId: string, from: 'market' | 'trader' = 'market'): { ok: boolean; reason?: string } {
+    if (this.phase !== 'town') return { ok: false, reason: 'Not now.' };
+    const item = from === 'market' ? this.marketStock.find((i) => i.id === itemId) : this.trader?.id === itemId ? this.trader : undefined;
+    if (!item) return { ok: false, reason: 'That is gone.' };
+    const price = from === 'market' ? this.buyPrice(item) : this.traderPrice(item);
+    const hero = this.playerHero();
+    if (hero.inventory.length >= INVENTORY_SLOTS) return { ok: false, reason: 'Your bag is full.' };
+    if (!this.spendCoins(price)) return { ok: false, reason: `You need ${price} coins.` };
+    hero.inventory.push(item);
+    if (from === 'market') {
+      this.marketStock = this.marketStock.filter((i) => i !== item);
+      this.payWorkers('market', ['stallkeeper'], price);
+    } else {
+      this.trader = null;
+    }
+    return { ok: true };
+  }
+
+  traderPrice(item: Item): number {
+    return Math.round(item.value * 2);
+  }
+
+  /** The blacksmith improves a piece of gear once: about 10%, more from a skilled smith. */
+  improveCost(item: Item): number {
+    return 10 + Math.round(item.value * 0.5);
+  }
+
+  improve(itemId: string): { ok: boolean; reason?: string; text?: string } {
+    const skill = this.workerSkill('blacksmith', 'smith');
+    if (skill === null) return { ok: false, reason: 'No smith is working the forge.' };
+    if (!this.canAct(60)) return { ok: false, reason: 'It is too late for that.' };
+    const hero = this.playerHero();
+    const item = [...hero.inventory, ...SLOTS.map((s) => hero.equipment[s])].find((i) => i?.id === itemId);
+    if (!item) return { ok: false, reason: 'You don\'t have that.' };
+    if (item.improved) return { ok: false, reason: 'That has already been improved.' };
+    const cost = this.improveCost(item);
+    if (!this.spendCoins(cost)) return { ok: false, reason: `You need ${cost} coins.` };
+    this.payWorkers('blacksmith', ['smith'], cost);
+    this.spend(60);
+    const mult = 1.06 + skill * 0.08;
+    for (const k of Object.keys(item.stats) as Array<keyof Stats>) {
+      const v = item.stats[k] ?? 0;
+      item.stats[k] = k === 'hit' || k === 'crit' || k === 'move' ? Math.round(v * mult * 100) / 100 : Math.max(v + 1, Math.round(v * mult));
+    }
+    item.improved = true;
+    item.name = `${item.name} (smithed)`;
+    item.value = Math.round(item.value * 1.1);
+    return { ok: true, text: `${this.workerName('blacksmith', 'smith')} hammers and files for an hour. The ${item.name} is about ${Math.round((mult - 1) * 100)}% better.` };
+  }
+
+  /** The armory's chest: put gear in, take gear out. */
+  stash(itemId: string): boolean {
+    if (!this.hasBuilding('armory') || this.chest.length >= CHEST_SLOTS) return false;
+    const hero = this.playerHero();
+    const item = hero.inventory.find((i) => i.id === itemId);
+    if (!item) return false;
+    discard(hero, itemId);
+    this.chest.push(item);
+    return true;
+  }
+
+  unstash(itemId: string): boolean {
+    const hero = this.playerHero();
+    const item = this.chest.find((i) => i.id === itemId);
+    if (!item || hero.inventory.length >= INVENTORY_SLOTS) return false;
+    this.chest = this.chest.filter((i) => i !== item);
+    hero.inventory.push(item);
+    return true;
+  }
+
+  potionPrice(): number {
+    const skill = this.workerSkill('alchemist', 'alchemist') ?? 0;
+    const garden = this.workerSkill('herbalistGarden', 'herbalist') !== null ? 3 : 0;
+    return Math.max(3, Math.round(POTION_PRICE + 3 - skill * 6) - garden);
+  }
+
+  buyPotion(kind: 'heal' | 'mana'): { ok: boolean; reason?: string } {
+    if (this.workerSkill('alchemist', 'alchemist') === null) return { ok: false, reason: 'No alchemist is working.' };
+    const hero = this.playerHero();
+    hero.potions ??= { heal: 0, mana: 0 };
+    if (hero.potions.heal + hero.potions.mana >= MAX_POTIONS) return { ok: false, reason: `You can carry ${MAX_POTIONS} potions.` };
+    const price = this.potionPrice();
+    if (!this.spendCoins(price)) return { ok: false, reason: `You need ${price} coins.` };
+    this.payWorkers('alchemist', ['alchemist'], price);
+    hero.potions[kind] += 1;
+    return { ok: true };
+  }
+
+  /** The training yard: spar before climbing for a damage bonus until you leave the tower. */
+  canSpar(): { ok: boolean; reason?: string } {
+    if (this.workerSkill('palisade', 'trainer', 'guard', 'captain') === null) return { ok: false, reason: 'No one is at the training yard.' };
+    if (this.usedToday.includes('spar')) return { ok: false, reason: 'You already sparred today.' };
+    if (this.climbedToday) return { ok: false, reason: 'Spar before you climb.' };
+    if (!this.canAct(60)) return { ok: false, reason: 'It is too late for that.' };
+    if (this.player().coins < SPAR_PRICE) return { ok: false, reason: `You need ${SPAR_PRICE} coins.` };
+    return { ok: true };
+  }
+
+  spar(): string {
+    const c = this.canSpar();
+    if (!c.ok) return c.reason ?? 'Not now.';
+    this.spendCoins(SPAR_PRICE);
+    this.payWorkers('palisade', ['trainer', 'guard', 'captain'], SPAR_PRICE);
+    this.spend(60);
+    this.usedToday.push('spar');
+    const who = this.workerName('palisade', 'trainer') ?? this.workerName('palisade', 'captain', 'guard');
+    return `${who} drills you in the yard until your arms burn. You'll hit harder today: +${this.sparBonus()} Damage until you leave the tower.`;
+  }
+
+  sparBonus(): number {
+    if (!this.usedToday.includes('spar')) return 0;
+    const skill = this.workerSkill('palisade', 'trainer') ?? (this.workerSkill('palisade', 'captain', 'guard') ?? 0) * 0.6;
+    return Math.max(1, Math.round(Math.max(1, this.town.level) * (1 + skill * 1.5)));
+  }
+
+  /** The library: read the town records and learn someone's hidden best job. Once a day. */
+  readRecords(): string {
+    if (this.workerSkill('library', 'librarian') === null) return 'No librarian is keeping the library.';
+    if (this.usedToday.includes('library')) return 'You already spent time in the records today.';
+    if (!this.canAct(60)) return 'It is too late for that.';
+    const unknown = this.townsfolk().filter((p) => !(this.journal[p.id] ?? []).some((e) => e.text.startsWith('Records say:')));
+    if (!unknown.length) return 'You have read everything the records say about everyone.';
+    this.spend(60);
+    this.usedToday.push('library');
+    const p = this.rng.pick(unknown);
+    const best = (Object.entries(p.proficiency) as Array<[JobId, number]>).filter(([j]) => j !== 'mayor').sort((a, b) => b[1] - a[1])[0];
+    const text = `Records say: best suited to be ${aJob(best[0])}.`;
+    this.note(p.id, text);
+    return `In old ledgers and work rolls you find a pattern: ${p.name} would make a fine ${jobName(best[0]).toLowerCase()}.`;
+  }
+
+  /** The arcane study: research reveals something hidden about someone. Once a day. */
+  study(): string {
+    if (this.workerSkill('arcaneStudy', 'researcher') === null) return 'No researcher works the study.';
+    if (this.usedToday.includes('arcane')) return 'Your head is too full for more study today.';
+    if (!this.canAct(60)) return 'It is too late for that.';
+    const hidden = this.townsfolk().filter((p) => !(this.journal[p.id] ?? []).some((e) => e.text.startsWith('Confided') || e.text.startsWith('Seen in the light')));
+    this.spend(60);
+    this.usedToday.push('arcane');
+    if (!hidden.length) return 'The lenses show you nothing new.';
+    const p = this.rng.pick(hidden);
+    this.note(p.id, `Seen in the light: ${p.secret}.`);
+    return `In the study's lenses, the tower's light bends around ${p.name}. You learn that they ${p.secret}.`;
+  }
+
+  /** The bonus a hero carries into the tower today: the meal, the training yard, and the arcane study for lumens. */
+  tripBonus(p: Person): Partial<Stats> {
+    const b: Partial<Stats> = { ...this.restBonus() };
+    const spar = p.isPlayer ? this.sparBonus() : 0;
+    if (spar) b.dmg = (b.dmg ?? 0) + spar;
+    if (p.hero?.classId === 'lumen' && this.workerSkill('arcaneStudy', 'researcher') !== null) b.magic = (b.magic ?? 0) + 2 * Math.max(1, this.town.level);
+    return b;
+  }
+
+  /** The mayor puts the building choice to a town vote. Townsfolk lean toward work they are good at. */
+  putChoiceToVote(): { winner: string; votes: Record<string, number> } | null {
+    const c = this.pendingChoice;
+    if (!c) return null;
+    const votes: Record<string, number> = { [c.options[0]]: 0, [c.options[1]]: 0 };
+    for (const v of this.living()) {
+      if (v.isPlayer || years(v) < 16) continue;
+      const score = (id: string) => {
+        const jobs = Object.keys(buildingDef(id).jobs[0] ?? {}) as JobId[];
+        const fit = jobs.length ? Math.max(...jobs.map((j) => v.proficiency[j] ?? 0)) : 0.3;
+        return fit + v.personality.curiosity * 0.2 + this.rng.next() * 0.3;
+      };
+      const pick = score(c.options[0]) >= score(c.options[1]) ? c.options[0] : c.options[1];
+      votes[pick] += 1;
+    }
+    const winner = votes[c.options[0]] >= votes[c.options[1]] ? c.options[0] : c.options[1];
+    this.choose(winner);
+    this.notices.push(`The town votes ${votes[winner]} to ${votes[winner === c.options[0] ? c.options[1] : c.options[0]]} for the ${buildingDef(winner).name}.`);
+    return { winner, votes };
   }
 
   // ---------- tower ----------
@@ -454,6 +736,7 @@ export class World {
     if (this.phase !== 'town') return { ok: false, reason: 'Not now.' };
     if (this.climbedToday) return { ok: false, reason: 'One trip a day. The tower is sealed to you until tomorrow.' };
     if (this.time >= TOWER_CLOSES) return { ok: false, reason: 'Too late in the day to climb.' };
+    if (this.playerHero().inventory.length > INVENTORY_SLOTS) return { ok: false, reason: 'Unload the pack horse first: your bag holds 16.' };
     return { ok: true };
   }
 
@@ -467,8 +750,8 @@ export class World {
     this.climbedToday = true;
     this.climbedWith = party.map((p) => p.id);
     this.phase = 'tower';
-    const bonus = this.restBonus();
-    const opts: HeroOptions[] = party.map(() => ({ bonus }));
+    for (const p of party) p.hero!.bagExtra = this.workerSkill('stables', 'stablehand') !== null ? 4 : 0;
+    const opts: HeroOptions[] = party.map((p) => ({ bonus: this.tripBonus(p) }));
     this.battle = new Battle(party.map((p) => p.hero!), 1, this.floorSeed(1), { heroes: opts, trip: this.trip });
     // Time passes outside while you climb.
     this.spend(Math.max(0, 9 * 60 - this.time));
@@ -490,10 +773,10 @@ export class World {
     this.tripHours += floorHours(b.floor, this.partyLevel());
     this.dropFallenFromParty(b);
     const party = this.partyPeople();
-    const bonus = this.restBonus();
+    for (const u of b.units) if (u.kind === 'enemy' && u.enemyType && !this.seenEnemies.includes(u.enemyType)) this.seenEnemies.push(u.enemyType);
     const opts: HeroOptions[] = party.map((p) => {
       const u = b.heroUnits().find((x) => b.heroOf(x) === p.hero);
-      return { bonus, carry: u ? { hp: u.hp, mp: u.mp } : undefined };
+      return { bonus: this.tripBonus(p), carry: u ? { hp: u.hp, mp: u.mp } : undefined };
     });
     this.battle = new Battle(party.map((p) => p.hero!), b.floor + 1, this.floorSeed(b.floor + 1), { heroes: opts, trip: this.trip! });
     return this.battle;
@@ -527,6 +810,8 @@ export class World {
     else this.tripHours += floorHours(b.floor, this.partyLevel()) * 0.6;
     const climbers = this.partyPeople();
     const cleared = b.phase === 'cleared';
+    for (const u of b.units) if (u.kind === 'enemy' && u.enemyType && !this.seenEnemies.includes(u.enemyType)) this.seenEnemies.push(u.enemyType);
+    for (const p of climbers) if (p.hero) p.hero.bagExtra = 0;
     this.dropFallenFromParty(b);
     // Climbing together builds bonds, more so after a good day.
     const alive = climbers.filter((p) => !p.gone);
@@ -777,6 +1062,13 @@ export class World {
     this.time = DAY_START;
     this.climbedToday = false;
     this.climbedWith = [];
+    this.usedToday = [];
+    this.restockMarket();
+    this.trader = null;
+    if (this.workerSkill('ferryLanding', 'ferryman') !== null && this.rng.chance(0.3)) {
+      this.trader = generateItem(Math.max(1, this.town.level) + this.rng.int(1, 2), this.rng, { rarity: 'rare' });
+      this.notices.push(`A travelling trader came over on the ferry with a ${this.trader.name}.`);
+    }
     this.ateToday = null;
     this.npcClimbsDone = false;
     this.party = [this.playerId];
@@ -796,6 +1088,12 @@ export class World {
       wages += pay;
     }
     const lines = [`Buildings paid ${wages} coins in wages${mayor ? ` (the mayor's efficiency: x${efficiency.toFixed(2)})` : ''}.`];
+    if (this.workerSkill('greatWatermill', 'miller') !== null) {
+      const deal = 15 * Math.max(1, this.town.level);
+      this.town.reserve += deal;
+      this.town.lifetimeDeposits += deal;
+      lines.push(`The Great Watermill's grain deal adds ${deal} Value to the fountain.`);
+    }
     const keeper = this.living().find((p) => p.job === 'innkeeper');
     const weir = this.living().filter((p) => p.job === 'weirKeeper');
     if (keeper) {
@@ -816,7 +1114,7 @@ export class World {
       if (weir.length) for (let i = 0; i < fish; i++) weir[i % weir.length].coins += 1;
       lines.push(`The inn served ${served} suppers and paid the weirs ${fish} coins for eels.`);
     } else {
-      lines.push('With no inn, everyone eats cold at home.');
+      lines.push(this.hasBuilding('inn') ? 'With no one keeping the inn, everyone eats cold at home.' : 'With no inn, everyone eats cold at home.');
     }
     return lines;
   }
@@ -855,7 +1153,7 @@ export class World {
     const to = this.town.level + 1;
     this.town.level = to;
     for (const b of this.town.buildings) {
-      b.age += 1;
+      b.age += this.workerSkill('chalkQuarry', 'quarrier') !== null ? 2 : 1;
       b.level = Math.min(5, b.level + 1);
     }
     const added: string[] = [...(prev?.added ?? [])];
@@ -1045,6 +1343,11 @@ export class World {
       pendingChoice: this.pendingChoice,
       openingSeen: this.openingSeen,
       notices: this.notices,
+      marketStock: this.marketStock,
+      trader: this.trader,
+      chest: this.chest,
+      seenEnemies: this.seenEnemies,
+      usedToday: this.usedToday,
     };
   }
 
@@ -1058,6 +1361,7 @@ export class World {
       moments: d.moments, climbedToday: d.climbedToday, climbedWith: d.climbedWith ?? [], ateToday: d.ateToday, npcClimbsDone: d.npcClimbsDone,
       climbReports: d.climbReports, lastReport: d.lastReport, election: d.election, pendingChoice: d.pendingChoice,
       openingSeen: d.openingSeen, notices: d.notices,
+      marketStock: d.marketStock ?? [], trader: d.trader ?? null, chest: d.chest ?? [], seenEnemies: d.seenEnemies ?? [], usedToday: d.usedToday ?? [],
     });
     w.party = [w.playerId];
     return w;
@@ -1070,3 +1374,12 @@ export function heroStats(p: Person): Stats | null {
 }
 
 export { SLOTS };
+
+/** Padded linen armor from the town's flax: solid and cheap, never the best. */
+function paddedLinen(level: number, rng: Rng): Item {
+  const slot = rng.pick(['chest', 'legs', 'hands', 'feet'] as const);
+  const base = generateItem(level, rng, { slot, rarity: 'normal' });
+  const names: Record<string, string> = { chest: 'Padded Linen Jerkin', legs: 'Padded Linen Leggings', hands: 'Padded Linen Mitts', feet: 'Padded Linen Wraps' };
+  const stats: Partial<Stats> = { def: Math.max(1, Math.round((base.stats.def ?? 4) * 0.85)), hp: Math.max(1, Math.round((base.stats.hp ?? 6) * 0.85)) };
+  return { ...base, name: names[slot], stats, effects: [], value: Math.max(2, Math.round(base.value * 0.6)) };
+}

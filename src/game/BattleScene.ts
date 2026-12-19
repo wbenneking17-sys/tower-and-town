@@ -29,6 +29,10 @@ const ENEMY_STYLE: Record<string, { color: number; letter: string }> = {
   needler: { color: 0xd8c35a, letter: 'N' },
   brute: { color: 0xb07a52, letter: 'B' },
   bellWarden: { color: 0xc35a5a, letter: 'W' },
+  shardling: { color: 0x9fd3e8, letter: 'S' },
+  shard: { color: 0xc8ecf8, letter: 's' },
+  lanternmoth: { color: 0xf0d878, letter: 'L' },
+  burrower: { color: 0x8a6a48, letter: 'U' },
 };
 
 /** Draws the current floor from game state. All rules live in core; this only renders and forwards clicks. */
@@ -286,7 +290,13 @@ export class BattleScene extends Phaser.Scene {
         }
       } else {
         const st = ENEMY_STYLE[u.enemyType ?? 'gloop'];
-        const r = u.isBoss ? 23 : 16;
+        if (unit.burrowed) {
+          // Just a mound of broken floor until it surfaces.
+          g.fillStyle(0x4a3a2a, unit.awake ? 0.9 : 0.6).fillEllipse(cx, cy + 6, 34, 16);
+          this.label(cx, cy + 4, '~', '#c8b090', 16);
+          continue;
+        }
+        const r = u.isBoss ? 23 : u.enemyType === 'shard' ? 11 : 16;
         g.fillStyle(st.color, u.awake ? 1 : 0.55).fillCircle(cx, cy, r);
         if (u.statuses.stun > 0) g.lineStyle(3, 0xffffff, 1).strokeCircle(cx, cy, r + 4);
         if (u.statuses.slow > 0) g.lineStyle(3, 0x9fd3ff, 1).strokeCircle(cx, cy, r + 4);
