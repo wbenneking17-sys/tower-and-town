@@ -67,6 +67,12 @@ const ENEMY_NAMES: Record<EnemyType, string> = {
   bellWarden: 'Bell Warden',
 };
 
+export interface BattleOptions {
+  /** HP and MP carried over from the floor below, when climbing without going home. */
+  carry?: { hp: number; mp: number };
+  bonus?: Partial<Stats>;
+}
+
 export const WIDTH = 14;
 export const HEIGHT = 9;
 
@@ -114,13 +120,22 @@ export class Battle {
   log: BattleEvent[] = [];
   bossDefeated = false;
 
-  constructor(hero: Hero, floor: number, seed: number) {
+  /** Stat bonus that lasts until you exit the tower (the Rest Bonus meal). */
+  readonly bonus: Partial<Stats>;
+
+  constructor(hero: Hero, floor: number, seed: number, opts: BattleOptions = {}) {
     this.hero = hero;
     this.floor = floor;
     this.rng = new Rng(seed);
+    this.bonus = opts.bonus ?? {};
     const layout = generateLayout(floor, this.rng);
     this.walls = layout.walls;
     this.units = [this.makeHeroUnit(layout.start)];
+    if (opts.carry) {
+      const hu = this.units[0];
+      hu.hp = Math.max(1, Math.min(hu.maxHp, opts.carry.hp));
+      hu.mp = Math.max(0, Math.min(hu.maxMp, opts.carry.mp));
+    }
     for (const e of layout.enemies) this.units.push(this.makeEnemy(e.type, e.x, e.y, e.id));
     const manaBonus = this.heroItemEffects().reduce((n, e) => (e.kind === 'manaOnFloorEntrance' ? n + e.amount : n), 0);
     const h = this.heroUnit();
@@ -133,6 +148,7 @@ export class Battle {
 
   private makeHeroUnit(p: Point): Unit {
     const stats = totalStats(this.hero);
+    for (const [k, v] of Object.entries(this.bonus)) stats[k as keyof Stats] += v ?? 0;
     return {
       id: 'hero', kind: 'hero', name: this.hero.name, isBoss: false, x: p.x, y: p.y,
       hp: stats.hp, maxHp: stats.hp, mp: stats.mp, maxMp: stats.mp, stats,

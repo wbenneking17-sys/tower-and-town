@@ -74,3 +74,16 @@ input[type=text] { background: #111318; color: var(--text); border: 1px solid va
 .kbd { font-size: 11px; color: var(--muted); }
 #side[hidden] { display: none; }
 .log .phase { color: var(--gold); font-weight: 600; border-top: 1px solid var(--line); padding-top: 3px; margin-top: 4px; }
+.bar.gold > div { background: var(--gold); }
+.warn { color: #ff9b7a; font-size: 13px; }
+.good { color: var(--good); font-size: 13px; }
+.note { color: #cfd6e4; font-size: 13px; }
+.stack { display: flex; flex-direction: column; gap: 10px; }
+.card.stack { gap: 6px; }
+.building { font-size: 12px; display: flex; gap: 8px; align-items: baseline; line-height: 1.35; }
+.building.locked { opacity: 0.45; }
+.town-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 8px; flex-wrap: wrap; }
+.pill { display: inline-block; font-size: 11px; padding: 2px 7px; border-radius: 10px; border: 1px solid var(--gold); color: var(--gold); white-space: nowrap; }
+button.small { padding: 5px 8px; font-size: 12px; }
+button.warn-btn { border-color: #ff9b7a; color: #ff9b7a; }
+.rare-text { color: var(--rare); }

@@ -200,7 +200,7 @@ describe('battles', () => {
 
   it('game only lets you enter floors up to one past your best', () => {
     const g = new Game('A', 'bulwark', 1);
-    expect(() => g.enterFloor(2)).toThrow();
-    expect(g.enterFloor(1).floor).toBe(1);
+    expect(() => g.enterTower(2)).toThrow();
+    expect(g.enterTower(1).floor).toBe(1);
   });
 });
