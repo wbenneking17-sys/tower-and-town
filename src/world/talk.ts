@@ -1,5 +1,5 @@
 import type { Rng } from '../core/rng';
-import { jobName } from './jobs';
+import { aJob, jobName } from './jobs';
 import { feeling, feelingWord, jobFit, moodWord } from './people';
 import type { Person } from './people';
 
@@ -93,8 +93,8 @@ export function helpReveal(p: Person): { lines: string[]; facts: string[] } {
     .filter(([j]) => j !== p.job && j !== 'hero' && j !== 'mayor')
     .sort((a, b) => b[1] - a[1])[0];
   if (best && best[1] >= 0.7) {
-    lines.push(`While you work, they talk about how much they'd love to try being a ${jobName(best[0]).toLowerCase()}.`);
-    facts.push(`Would love to be a ${jobName(best[0]).toLowerCase()}.`);
+    lines.push(`While you work, they talk about how much they'd love to try being ${aJob(best[0])}.`);
+    facts.push(`Would love to be ${aJob(best[0])}.`);
   }
   return { lines, facts };
 }

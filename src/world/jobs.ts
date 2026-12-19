@@ -39,3 +39,9 @@ export const JOB_IDS = Object.keys(JOBS) as JobId[];
 export function jobName(id: JobId | null): string {
   return id ? JOBS[id].name : 'Out of work';
 }
+
+/** "a guard", "an innkeeper": the job in lower case with its article. */
+export function aJob(id: JobId): string {
+  const n = JOBS[id].name.toLowerCase();
+  return `${/^[aeiou]/.test(n) ? 'an' : 'a'} ${n}`;
+}

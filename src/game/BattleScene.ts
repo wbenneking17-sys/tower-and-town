@@ -82,7 +82,7 @@ export class BattleScene extends Phaser.Scene {
       cb?.();
       return;
     }
-    const isHero = e.unitId === 'hero';
+    const isHero = !!e.unitId?.startsWith('hero');
     let wait = 0;
     switch (e.kind) {
       case 'phase':
@@ -108,7 +108,7 @@ export class BattleScene extends Phaser.Scene {
         }
         const t = e.targetId ? this.display.get(e.targetId) : undefined;
         if (t && e.kind === 'attack') t.hp = Math.max(0, t.hp - (e.amount ?? 0));
-        if (t) this.floatAt(t.x, t.y, e.kind === 'miss' ? 'miss' : `-${e.amount}`, e.kind === 'miss' ? '#9a9da8' : e.targetId === 'hero' ? '#ff8a80' : '#ffffff');
+        if (t) this.floatAt(t.x, t.y, e.kind === 'miss' ? 'miss' : `-${e.amount}`, e.kind === 'miss' ? '#9a9da8' : e.targetId?.startsWith('hero') ? '#ff8a80' : '#ffffff');
         wait = isHero ? 320 : 520;
         break;
       }
@@ -221,8 +221,21 @@ export class BattleScene extends Phaser.Scene {
         }
       }
     }
-    // exit marker at the start column
-    g.lineStyle(2, 0x6fbf73, 0.5).strokeRect(2, Math.floor(HEIGHT / 2) * TILE + 2, TILE - 4, TILE - 4);
+    // start orb (leave early, losing today's finds) and boss orb (clears the floor)
+    const orb = (p: { x: number; y: number }, color: number, text: string) => {
+      const ox = p.x * TILE + TILE / 2;
+      const oy = p.y * TILE + TILE / 2;
+      g.fillStyle(color, 0.18).fillCircle(ox, oy, 24);
+      g.lineStyle(2, color, 0.9).strokeCircle(ox, oy, 20);
+      g.fillStyle(color, 0.7).fillCircle(ox, oy, 7);
+      this.label(ox, oy + 22, text, '#cfd6e4', 10);
+    };
+    orb(b.startOrb, 0x6fa8dc, 'start orb');
+    if (b.bossOrb) orb(b.bossOrb, 0xffd36b, 'boss orb');
+    for (const pile of b.piles) {
+      g.fillStyle(0x9a7b4f, 1).fillRect(pile.x * TILE + 18, pile.y * TILE + 30, 20, 14);
+      this.label(pile.x * TILE + TILE / 2, pile.y * TILE + 22, 'gear', '#e2b45a', 10);
+    }
 
     // chest
     if (b.chest) {
@@ -253,10 +266,15 @@ export class BattleScene extends Phaser.Scene {
         g.lineStyle(3, 0xffe08a, 1).strokeRect(u.x * TILE + 2, u.y * TILE + 2, TILE - 4, TILE - 4);
       }
       if (u.kind === 'hero') {
-        g.fillStyle(0xe2b45a, 1).fillCircle(cx, cy, 18);
-        g.lineStyle(3, 0xfff3d0, 1).strokeCircle(cx, cy, 18);
+        const isActive = u.heroIdx === b.active && b.phase === 'player';
+        const done = unit.moved && unit.acted;
+        g.fillStyle(isActive ? 0xe2b45a : 0xb8a070, done && !isActive ? 0.6 : 1).fillCircle(cx, cy, 18);
+        g.lineStyle(3, isActive ? 0xfff3d0 : 0x6b5a36, 1).strokeCircle(cx, cy, 18);
+        if (isActive && b.party.length > 1) g.lineStyle(2, 0xfff3d0, 0.8).strokeCircle(cx, cy, 25);
         if (u.statuses.brace) g.lineStyle(3, 0x4f86d0, 1).strokeCircle(cx, cy, 23);
-        this.label(cx, cy, b.hero.classId === 'bulwark' ? '⛨' : '✦', '#2a2210', 20);
+        const ho = b.heroOf(unit);
+        this.label(cx, cy, ho.classId === 'bulwark' ? '⛨' : '✦', '#2a2210', 20);
+        if (b.party.length > 1) this.label(cx, cy + 25, ho.name.split(' ')[0], '#e8e2d0', 10);
       } else {
         const st = ENEMY_STYLE[u.enemyType ?? 'gloop'];
         const r = u.isBoss ? 23 : 16;

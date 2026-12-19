@@ -1,43 +1,55 @@
 import Phaser from 'phaser';
+import type { AbilityDef, Hero } from './core/hero';
 import { CLASSES, canEquip, equip, heroLevel, totalStats, unequip, discard } from './core/hero';
-import type { AbilityDef, Hero, HeroClassId } from './core/hero';
 import { describeEffect } from './core/items';
-import { Game } from './core/game';
-import type { SaveData } from './core/game';
-import { BUILDINGS, hasBuilding, heartyMealPrice, levelCost, restBonus, upkeep } from './core/town';
+import type { Battle } from './core/battle';
+import { smartTurn } from './core/autoplay';
 import type { Item } from './core/types';
 import { INVENTORY_SLOTS, SLOTS, SLOT_LABELS } from './core/types';
 import { BattleScene, VIEW_H, VIEW_W, snapshot } from './game/BattleScene';
+import { TownScene } from './game/TownScene';
+import { ageBoost, buildingDef, fanciness, jobSlots } from './world/buildings';
+import { jobName } from './world/jobs';
+import type { JobId } from './world/jobs';
+import { feeling, feelingWord, moodWord, partnerOf, years } from './world/people';
+import type { Assignment, Gender, Person } from './world/people';
+import { DINNER, MEALS, TOWER_CLOSES, World, heroesNeeded, levelCost, upkeep } from './world/world';
+import type { MealId } from './world/world';
 
 const side = document.getElementById('side')!;
 const screen = document.getElementById('screen')!;
 const tooltip = document.getElementById('tooltip')!;
 
-const SAVE_KEY = 'tower-and-town-save-v1';
+const SAVE_KEY = 'tower-and-town-save-v2';
 
-let game: Game | null = loadGame();
+let world: World | null = loadWorld();
+let selected: { kind: 'person' | 'building'; id: string } | null = null;
+let dialogue: string[] = [];
+let learned: string[] = [];
+let message = '';
 let selectedAbility: AbilityDef | null = null;
 let selectedIds = new Set<string>();
-let message = '';
-let confirmNewGame = false;
 let bagOpen = false;
+let overlay: 'gear' | 'journal' | 'report' | null = null;
+let confirmNewGame = false;
+let tripSummary: string[] = [];
 
 // ---------- saving ----------
 
-function saveGame(): void {
-  if (!game) return;
+function saveWorld(): void {
+  if (!world || world.phase === 'tower') return;
   try {
-    localStorage.setItem(SAVE_KEY, JSON.stringify(game.toSave()));
+    localStorage.setItem(SAVE_KEY, JSON.stringify(world.toSave()));
   } catch {
     // Storage can be unavailable (private mode, sandboxed pages). The game still plays.
   }
 }
 
-function loadGame(): Game | null {
+function loadWorld(): World | null {
   try {
     const raw = localStorage.getItem(SAVE_KEY);
     if (!raw) return null;
-    return Game.fromSave(JSON.parse(raw) as SaveData);
+    return World.fromSave(JSON.parse(raw));
   } catch {
     return null;
   }
@@ -49,7 +61,9 @@ function clearSave(): void {
 
 // ---------- Phaser ----------
 
-const scene = new BattleScene();
+const battleScene = new BattleScene();
+const townScene = new TownScene();
+let scenesReady = false;
 new Phaser.Game({
   type: Phaser.AUTO,
   width: VIEW_W,
@@ -59,16 +73,47 @@ new Phaser.Game({
   scene: [],
   callbacks: {
     postBoot: (g) => {
-      g.scene.add('battle', scene, true, {
+      g.scene.add('town', townScene, true, {
         hooks: {
-          getBattle: () => game?.battle ?? null,
+          getWorld: () => world,
+          onPerson: (id: string) => { selectThing({ kind: 'person', id }); },
+          onBuilding: (id: string) => { selectThing({ kind: 'building', id }); },
+          selected: () => selected,
+        },
+      });
+      g.scene.add('battle', battleScene, true, {
+        hooks: {
+          getBattle: () => world?.battle ?? null,
           getSelectedAbility: () => selectedAbility,
           onTile,
         },
       });
+      scenesReady = true;
+      render();
     },
   },
 });
+
+function syncScenes(): void {
+  if (!scenesReady) return;
+  const inTower = world?.phase === 'tower' && !!world.battle;
+  battleScene.sys.setVisible(inTower);
+  battleScene.input.enabled = inTower;
+  townScene.sys.setVisible(!inTower);
+  townScene.input.enabled = !inTower;
+  if (inTower) battleScene.refresh();
+  else townScene.refresh();
+}
+
+function selectThing(s: { kind: 'person' | 'building'; id: string }): void {
+  if (!world || world.phase !== 'town') return;
+  if (selected?.kind !== s.kind || selected.id !== s.id) {
+    dialogue = [];
+    learned = [];
+  }
+  selected = s;
+  render();
+}
 
 // ---------- helpers ----------
 
@@ -96,6 +141,16 @@ function bar(kind: 'hp' | 'mp' | 'gold', cur: number, max: number): HTMLElement 
   return el('div', { class: `bar ${kind}` }, inner);
 }
 
+function first(p: Person): string {
+  return p.name.split(' ')[0];
+}
+
+function fmtTime(min: number): string {
+  const h = Math.floor(min / 60);
+  const m = min % 60;
+  return `${h}:${m.toString().padStart(2, '0')}`;
+}
+
 const STAT_LABELS: Record<string, string> = {
   dmg: 'Damage', def: 'Defense', hp: 'Max HP', mp: 'Max MP', hit: 'Hit Chance', crit: 'Crit Chance',
   dodge: 'Dodge', magic: 'Magic Power', move: 'Movement',
@@ -112,13 +167,13 @@ function itemLines(item: Item): string[] {
   return lines;
 }
 
-function showTooltip(item: Item, ev: MouseEvent, extra?: string): void {
+function showTooltip(item: Item, ev: MouseEvent, hero: Hero | null, extra?: string): void {
   tooltip.replaceChildren(
     el('div', { class: item.rarity === 'rare' ? 't-name t-rare' : 't-name' }, item.name),
     el('div', { class: 'muted' }, `${SLOT_LABELS[item.slot]} | Value ${item.value} | Floor ${item.floor}${item.rarity === 'rare' ? ' | Rare' : ''}`),
     ...itemLines(item).map((l) => el('div', {}, l)),
   );
-  if (game?.hero && !canEquip(game.hero, item)) tooltip.append(el('div', { class: 'muted' }, `Needs level ${item.floor}`));
+  if (hero && !canEquip(hero, item)) tooltip.append(el('div', { class: 'muted' }, `Needs level ${item.floor}`));
   if (extra) tooltip.append(el('div', { class: 'muted' }, extra));
   tooltip.hidden = false;
   moveTooltip(ev);
@@ -129,410 +184,15 @@ function moveTooltip(ev: MouseEvent): void {
   tooltip.style.top = `${ev.clientY + 14}px`;
 }
 
-function withTooltip(node: HTMLElement, item: Item, extra?: string): HTMLElement {
-  node.addEventListener('mouseenter', (e) => showTooltip(item, e, extra));
+function withTooltip(node: HTMLElement, item: Item, hero: Hero | null, extra?: string): HTMLElement {
+  node.addEventListener('mouseenter', (e) => showTooltip(item, e, hero, extra));
   node.addEventListener('mousemove', moveTooltip);
   node.addEventListener('mouseleave', () => { tooltip.hidden = true; });
   return node;
 }
 
-function hideTooltip(): void { tooltip.hidden = true; }
-
 function bagValue(hero: Hero): number {
   return hero.inventory.reduce((n, i) => n + i.value, 0);
-}
-
-// ---------- battle input ----------
-
-/** Runs a battle action, then replays what happened step by step before updating the panel. */
-function act(fn: () => void): void {
-  const b = game?.battle;
-  if (!b || scene.isPlaying()) return;
-  const before = snapshot(b);
-  const start = b.log.length;
-  fn();
-  const events = b.log.slice(start);
-  renderBattleBusy();
-  scene.play(events, before, afterBattleAction);
-}
-
-function onTile(x: number, y: number): void {
-  const b = game?.battle;
-  if (!b || b.phase !== 'player' || scene.isPlaying()) return;
-  message = '';
-  act(() => tileAction(b, x, y));
-}
-
-function tileAction(b: NonNullable<Game['battle']>, x: number, y: number): void {
-  if (selectedAbility) {
-    const ok = b.useAbility(selectedAbility.id, { x, y });
-    if (!ok) message = selectedAbility.target === 'enemy' ? 'Pick an enemy in range.' : 'Pick a tile in range.';
-    selectedAbility = null;
-  } else {
-    const u = b.unitAt(x, y);
-    if (u && u.kind === 'enemy') {
-      if (b.heroActed) message = 'You already acted this turn.';
-      else if (!b.heroAttack(u.id)) message = 'Out of reach. Move closer first.';
-    } else if (!b.heroMoved) {
-      if (!b.heroMove(x, y)) message = "You can't walk there.";
-    } else {
-      message = 'You already moved this turn.';
-    }
-  }
-}
-
-function onAbility(a: AbilityDef): void {
-  const b = game?.battle;
-  if (!b) return;
-  message = '';
-  if (a.target === 'self') {
-    selectedAbility = null;
-    act(() => b.useAbility(a.id));
-    return;
-  }
-  selectedAbility = selectedAbility?.id === a.id ? null : a;
-  render();
-}
-
-function afterBattleAction(): void {
-  if (game?.battle && (game.battle.phase === 'left' || game.battle.phase === 'lost')) {
-    game.settleBattle();
-    selectedIds.clear();
-    saveGame();
-  }
-  render();
-}
-
-document.addEventListener('keydown', (e) => {
-  const b = game?.battle;
-  if (!b || b.phase !== 'player') return;
-  if (e.key === 'Escape') { selectedAbility = null; render(); }
-  if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); selectedAbility = null; act(() => b.endTurn()); }
-  const n = Number(e.key);
-  if (n >= 1 && n <= 4) {
-    const a = b.abilities()[n - 1];
-    if (a && b.abilityStatus(a).usable) onAbility(a);
-  }
-});
-
-// ---------- screens ----------
-
-function render(): void {
-  scene.refresh();
-  hideTooltip();
-  if (!game) return renderTitle();
-  if (game.phase === 'fallen') return renderFallen();
-  if (game.battle) return renderBattle();
-  return renderTown();
-}
-
-/** Name + class picker, used for the first hero and for every hero after. */
-function heroForm(cta: string, onDone: (name: string, cls: HeroClassId) => void): HTMLElement {
-  let picked: HeroClassId = 'bulwark';
-  const nameInput = el('input', { type: 'text', value: 'Wren', maxlength: '20' });
-  const pick = el('div', { class: 'class-pick' });
-  const drawPick = () => {
-    pick.replaceChildren(
-      ...(Object.keys(CLASSES) as HeroClassId[]).map((id) => {
-        const c = CLASSES[id];
-        const b = button('', () => { picked = id; drawPick(); }, { cls: picked === id ? 'selected' : '' });
-        b.append(el('h2', {}, c.name), el('p', {}, c.blurb), el('div', { class: 'muted' }, `Paths: ${c.paths.join(', ')}`));
-        return b;
-      }),
-    );
-  };
-  drawPick();
-  return el('div', { class: 'card' },
-    el('h3', {}, 'Your hero'),
-    nameInput,
-    pick,
-    button(cta, () => onDone(nameInput.value.trim() || 'Wren', picked), { cls: 'primary' }),
-  );
-}
-
-function renderTitle(): void {
-  screen.classList.add('show');
-  side.hidden = true;
-  screen.replaceChildren(
-    el('h1', {}, 'Tower and Town'),
-    el('p', { class: 'muted' }, 'Prototype, milestone 2: the town, its fountain, and heroes who come and go.'),
-    heroForm('Begin', (name, cls) => {
-      game = new Game(name, cls, (Date.now() ^ (Math.random() * 1e9)) >>> 0);
-      saveGame();
-      render();
-    }),
-    el('div', { class: 'card', style: 'margin-top:14px' },
-      el('h3', {}, 'How to play'),
-      el('p', {}, 'Each day: eat at the inn, climb the tower, then come home and donate loot to the fountain. At night the town pays upkeep from the fountain. Enough Value levels the town up and unlocks buildings. Too little and it slips a level.'),
-      el('p', {}, 'In the tower you may move once and act once each turn, in any order. Click a blue tile to move, click an enemy to attack. Abilities: click one, then a target. Space ends your turn.'),
-      el('p', {}, 'Your level is your highest floor cleared, and you can only wear gear from floors up to your level. Your bag holds 16 items. If your hero dies, they are gone for good, and the town carries on.'),
-    ),
-  );
-}
-
-function renderFallen(): void {
-  const g = game!;
-  screen.classList.add('show');
-  side.hidden = true;
-  const f = g.fallen[g.fallen.length - 1];
-  screen.replaceChildren(
-    el('h1', {}, `${f.name} has fallen`),
-    el('p', {}, `${f.name} reached level ${f.level} and died on day ${f.day}. Everything they carried is lost with them.`),
-    el('p', { class: 'muted' }, `${g.town.name} stands at level ${g.town.level} with ${g.town.reserve} Value in the fountain. About a week will pass before someone new arrives.`),
-    heroForm('A new hero arrives', (name, cls) => {
-      g.startNewHero(name, cls);
-      message = `Day ${g.day}. ${name} arrives in ${g.town.name}.`;
-      saveGame();
-      render();
-    }),
-  );
-}
-
-function renderTown(): void {
-  const g = game!;
-  const hero = g.requireHero();
-  const town = g.town;
-  screen.classList.add('show');
-  side.hidden = false;
-  // Drop selections for items no longer in the bag.
-  selectedIds = new Set([...selectedIds].filter((id) => hero.inventory.some((i) => i.id === id)));
-
-  const isMorning = g.phase === 'morning';
-  const nextCost = levelCost(town.level + 1);
-  const dues = upkeep(town.level);
-
-  // --- fountain ---
-  const fountain = el('div', { class: 'card stack' },
-    el('h3', {}, 'Fountain'),
-    el('div', {}, `Reserve ${town.reserve} Value · upkeep ${dues} a night`),
-    el('div', { class: 'muted' }, `Level ${town.level + 1} needs ${nextCost} left over after upkeep`),
-    bar('gold', Math.max(0, town.reserve - dues), nextCost),
-    town.reserve < dues ? el('div', { class: 'warn' }, `Short by ${dues - town.reserve}. Donate before nightfall or the town drops to level ${town.level - 1}.`) : '',
-  );
-  const r = g.lastReport;
-  if (r) {
-    const lines: string[] = [];
-    if (r.short) lines.push(`Last night the fountain ran dry. The town fell to level ${r.levelAfter}.`);
-    else lines.push(`Last night the town paid ${r.upkeepPaid} Value in upkeep.`);
-    if (r.levelAfter > r.levelBefore) lines.push(`The town grew to level ${r.levelAfter}!`);
-    if (r.gained.length) lines.push(`New: ${r.gained.join(', ')}.`);
-    if (r.lost.length) lines.push(`Lost: ${r.lost.join(', ')}.`);
-    fountain.append(el('div', { class: r.short || r.lost.length ? 'warn' : r.gained.length ? 'good' : 'note' }, lines.join(' ')));
-  }
-
-  // --- buildings ---
-  const buildings = el('div', { class: 'card stack' },
-    el('h3', {}, 'Buildings'),
-    ...BUILDINGS.map((b) => el('div', { class: `building${town.level >= b.level ? '' : ' locked'}` },
-      el('span', { class: 'pill' }, `L${b.level}`),
-      el('span', {}, el('b', {}, b.name), ` · ${b.description}`),
-    )),
-  );
-
-  // --- inn ---
-  const cards: HTMLElement[] = [];
-  if (hasBuilding(town, 'inn')) {
-    const plain = restBonus(town, false);
-    const hearty = restBonus(town, true);
-    const fmt = (s: typeof plain) => `+${s.hp ?? 0} HP, +${s.mp ?? 0} MP, +${s.def ?? 0} Def`;
-    const price = heartyMealPrice(town);
-    const inn = el('div', { class: 'card stack' }, el('h3', {}, 'Inn'));
-    if (g.ateToday) {
-      inn.append(el('div', { class: 'good' }, `You ate a ${g.heartyToday ? 'hearty meal' : 'meal'}. Rest Bonus ${fmt(g.currentRestBonus())} until you exit the tower.`));
-    } else if (!isMorning) {
-      inn.append(el('div', { class: 'muted' }, 'The kitchen is closed until morning.'));
-    } else {
-      inn.append(
-        el('div', { class: 'muted' }, 'A meal gives a Rest Bonus that lasts until you exit the tower. One meal a day.'),
-        el('div', { class: 'row' },
-          button(`Meal (free): ${fmt(plain)}`, () => { g.eat(false); saveGame(); render(); }, { cls: 'small' }),
-          hasBuilding(town, 'market')
-            ? button(`Hearty meal (${price} coins): ${fmt(hearty)}`, () => { g.eat(true); saveGame(); render(); }, { cls: 'small', disabled: hero.coins < price })
-            : '',
-        ),
-      );
-    }
-    cards.push(inn);
-  }
-
-  // --- market ---
-  if (hasBuilding(town, 'market')) {
-    const mk = el('div', { class: 'card stack' }, el('h3', {}, 'Market'));
-    if (!g.market.length) mk.append(el('div', { class: 'muted' }, 'Sold out until tomorrow.'));
-    for (const item of g.market) {
-      const price = g.marketPrice(item);
-      const row = el('div', { class: 'row', style: 'align-items:center;justify-content:space-between' },
-        withTooltip(el('span', { class: item.rarity === 'rare' ? 'rare-text' : '' }, `${item.name} (${SLOT_LABELS[item.slot]}, F${item.floor})`), item),
-        button(`Buy ${price}c`, () => {
-          const res = g.buy(item.id);
-          message = res.ok ? `Bought ${item.name}.` : res.reason ?? '';
-          saveGame();
-          render();
-        }, { cls: 'small', disabled: hero.coins < price }),
-      );
-      mk.append(row);
-    }
-    mk.append(el('div', { class: 'muted' }, 'Selling pays 60% of Value in coins, but feeds the fountain nothing.'));
-    cards.push(mk);
-  }
-
-  // --- bag ---
-  const bag = el('div', { class: 'bag' });
-  for (let i = 0; i < INVENTORY_SLOTS; i++) {
-    const item = hero.inventory[i];
-    if (!item) { bag.append(el('div', { class: 'slot empty' }, '')); continue; }
-    const locked = !canEquip(hero, item);
-    const node = el('div', { class: `slot${item.rarity === 'rare' ? ' rare' : ''}${locked ? ' locked' : ''}${selectedIds.has(item.id) ? ' sel' : ''}` },
-      el('div', { class: 'name' }, item.name),
-      el('div', { class: 'muted' }, `F${item.floor} · V${item.value}`),
-    );
-    withTooltip(node, item);
-    node.addEventListener('click', () => {
-      if (selectedIds.has(item.id)) selectedIds.delete(item.id); else selectedIds.add(item.id);
-      render();
-    });
-    bag.append(node);
-  }
-
-  const sel = hero.inventory.filter((i) => selectedIds.has(i.id));
-  const selValue = sel.reduce((n, i) => n + i.value, 0);
-  const one = sel.length === 1 ? sel[0] : null;
-  const bagActions = el('div', { class: 'row', style: 'margin-top:8px' },
-    button('Select all', () => { selectedIds = new Set(hero.inventory.map((i) => i.id)); render(); }, { cls: 'small', disabled: !hero.inventory.length }),
-    button(sel.length ? `Donate ${sel.length} (Value ${selValue})` : 'Donate', () => {
-      const v = g.depositItems(sel.map((i) => i.id));
-      message = `Donated ${v} Value to the fountain.`;
-      selectedIds.clear();
-      saveGame();
-      render();
-    }, { cls: 'small primary', disabled: !sel.length }),
-    button('Equip', () => {
-      const res = equip(hero, one!.id);
-      message = res.ok ? `Equipped ${one!.name}.` : res.reason;
-      selectedIds.clear();
-      saveGame();
-      render();
-    }, { cls: 'small', disabled: !one || !canEquip(hero, one), title: 'Select one item you can wear' }),
-    hasBuilding(town, 'market')
-      ? button(sel.length ? `Sell (${sel.reduce((n, i) => n + Math.max(1, Math.round(i.value * 0.6)), 0)}c)` : 'Sell', () => {
-        let coins = 0;
-        for (const i of sel) coins += g.sell(i.id);
-        message = `Sold for ${coins} coins.`;
-        selectedIds.clear();
-        saveGame();
-        render();
-      }, { cls: 'small', disabled: !sel.length })
-      : '',
-    button('Discard', () => {
-      for (const i of sel) discard(hero, i.id);
-      selectedIds.clear();
-      saveGame();
-      render();
-    }, { cls: 'small', disabled: !sel.length }),
-  );
-
-  const equipList = el('div', { class: 'equip-list' },
-    ...SLOTS.map((slot) => {
-      const item = hero.equipment[slot];
-      const node = el('div', { class: `slot${item?.rarity === 'rare' ? ' rare' : ''}${item ? '' : ' empty'}` },
-        el('span', { class: 'muted' }, SLOT_LABELS[slot]),
-        el('span', { class: 'name' }, item ? item.name : '(empty)'),
-      );
-      if (item) {
-        withTooltip(node, item, 'Click to unequip');
-        node.addEventListener('click', () => {
-          const res = unequip(hero, slot);
-          message = res.ok ? '' : res.reason;
-          saveGame();
-          render();
-        });
-      }
-      return node;
-    }),
-  );
-
-  const remembered = g.fallen.length
-    ? el('div', { class: 'card stack' },
-      el('h3', {}, 'Remembered'),
-      ...g.fallen.map((f) => el('div', { class: 'muted' }, `${f.name}, ${CLASSES[f.classId].name}, level ${f.level}, fell on day ${f.day}`)),
-    )
-    : '';
-
-  screen.replaceChildren(
-    el('div', { class: 'town-head' },
-      el('h1', {}, `${town.name}`),
-      el('span', { class: 'pill' }, `Town level ${town.level}`),
-      el('span', { class: 'muted' }, `Day ${g.day} · ${isMorning ? 'Morning' : 'Evening'}`),
-    ),
-    message ? el('p', { class: 'note' }, message) : '',
-    el('div', { class: 'cols' },
-      el('div', { class: 'stack' }, fountain, ...cards, buildings),
-      el('div', { class: 'stack' },
-        el('div', { class: 'card' },
-          el('h3', {}, `Bag ${hero.inventory.length}/${INVENTORY_SLOTS} · Value ${bagValue(hero)}`),
-          bag,
-          bagActions,
-          el('p', { class: 'muted', style: 'margin-top:6px;font-size:12px' }, 'Click items to select them. Hover for details.'),
-        ),
-        el('div', { class: 'card' }, el('h3', {}, 'Equipped'), equipList),
-        remembered,
-      ),
-    ),
-  );
-
-  // --- side panel ---
-  const best = hero.highestCleared;
-  const sidebits: Array<HTMLElement | string> = [
-    el('div', {},
-      el('h2', {}, `${hero.name}, ${CLASSES[hero.classId].name}`),
-      el('div', { class: 'muted' }, `Level ${heroLevel(hero)} · Coins ${hero.coins}`),
-    ),
-    statBlock(totalStats(hero)),
-  ];
-  if (isMorning) {
-    sidebits.push(el('div', {},
-      el('h3', {}, 'Enter the tower'),
-      button('Climb from floor 1', () => {
-        message = '';
-        selectedAbility = null;
-        g.enterTower();
-        saveGame();
-        render();
-      }, { cls: 'primary' }),
-      el('p', { class: 'kbd', style: 'margin-top:6px' },
-        `Every climb starts at floor 1. After each boss, climb on (you recover 30% HP and MP on the stairs) or head home. ${best ? `Your best is floor ${best}; clearing floor ${best + 1} raises you to level ${best + 1}.` : 'Clearing a floor sets your level.'} One trip a day.`),
-      hasBuilding(town, 'inn') && !g.ateToday ? el('p', { class: 'kbd' }, 'Tip: eat at the inn first.') : '',
-    ));
-    sidebits.push(button(`Skip the tower and end the day (upkeep ${dues})`, () => {
-      g.endDay();
-      message = '';
-      saveGame();
-      render();
-    }, { cls: 'small' }));
-  } else {
-    sidebits.push(el('div', { class: 'stack' },
-      el('h3', {}, 'Evening'),
-      el('div', { class: 'muted' }, 'Donate what you can spare. When you sleep, the fountain pays upkeep.'),
-      button(`End the day (upkeep ${dues})`, () => {
-        g.endDay();
-        message = '';
-        saveGame();
-        render();
-      }, { cls: 'primary' }),
-    ));
-  }
-  sidebits.push(el('div', { style: 'margin-top:auto' },
-    button(confirmNewGame ? 'Click again to erase this world' : 'New game', () => {
-      if (!confirmNewGame) { confirmNewGame = true; render(); return; }
-      confirmNewGame = false;
-      clearSave();
-      game = null;
-      message = '';
-      render();
-    }, { cls: confirmNewGame ? 'small warn-btn' : 'small' }),
-  ));
-  side.replaceChildren(...sidebits);
-  if (confirmNewGame) setTimeout(() => { if (confirmNewGame) { confirmNewGame = false; render(); } }, 4000);
 }
 
 function statBlock(s: ReturnType<typeof totalStats>): HTMLElement {
@@ -547,17 +207,724 @@ function statBlock(s: ReturnType<typeof totalStats>): HTMLElement {
   return grid;
 }
 
-/** Your bag during a climb: click gear you can wear to put it on. */
-function battleBag(b: NonNullable<Game['battle']>): HTMLElement {
+function roleLine(p: Person): string {
+  if (p.role === 'hero') {
+    const lvl = p.hero ? heroLevel(p.hero) : 1;
+    const cls = p.hero ? CLASSES[p.hero.classId].name : 'Hero';
+    return `Hero, ${cls}, level ${lvl}${p.job === 'mayor' ? ', and mayor' : ''}`;
+  }
+  if (p.role === 'bygone') return `Bygone hero${p.hero ? `, once level ${heroLevel(p.hero)}` : ''}`;
+  if (!p.job) return 'Out of work';
+  const where = p.workplace ? ` at the ${buildingDef(p.workplace).name.replace(/ \(.*\)/, '').replace(/^The /, '')}` : '';
+  return `${jobName(p.job)}${where}`;
+}
+
+// ---------- battle input ----------
+
+/** Runs a battle action, then replays what happened step by step before updating the panel. */
+function act(fn: () => void): void {
+  const b = world?.battle;
+  if (!b || battleScene.isPlaying()) return;
+  const before = snapshot(b);
+  const start = b.log.length;
+  fn();
+  const events = b.log.slice(start);
+  for (const btn of side.querySelectorAll('button')) btn.disabled = true;
+  battleScene.play(events, before, afterBattleAction);
+}
+
+function onTile(x: number, y: number): void {
+  const b = world?.battle;
+  if (!b || b.phase !== 'player' || battleScene.isPlaying()) return;
+  message = '';
+  // Clicking another party member takes command of them.
+  const u = b.unitAt(x, y);
+  if (u && u.kind === 'hero' && u.heroIdx !== b.active && !selectedAbility) {
+    b.selectHero(u.heroIdx!);
+    render();
+    return;
+  }
+  act(() => tileAction(b, x, y));
+}
+
+function tileAction(b: Battle, x: number, y: number): void {
+  const name = b.hero.name.split(' ')[0];
+  if (selectedAbility) {
+    const ok = b.useAbility(selectedAbility.id, { x, y });
+    if (!ok) message = selectedAbility.target === 'enemy' ? 'Pick an enemy in range.' : 'Pick a tile in range.';
+    selectedAbility = null;
+    return;
+  }
+  const u = b.unitAt(x, y);
+  if (u && u.kind === 'enemy') {
+    if (b.heroActed) message = `${name} already acted this turn.`;
+    else if (!b.heroAttack(u.id)) message = 'Out of reach. Move closer first.';
+  } else if (!b.heroMoved) {
+    if (!b.heroMove(x, y)) message = `${name} can't walk there.`;
+  } else {
+    message = `${name} already moved this turn.`;
+  }
+}
+
+function onAbility(a: AbilityDef): void {
+  const b = world?.battle;
+  if (!b) return;
+  message = '';
+  if (a.target === 'self') {
+    selectedAbility = null;
+    act(() => b.useAbility(a.id));
+    return;
+  }
+  selectedAbility = selectedAbility?.id === a.id ? null : a;
+  render();
+}
+
+function afterBattleAction(): void {
+  const b = world?.battle;
+  if (b && (b.phase === 'left' || b.phase === 'lost')) finishTrip(b);
+  render();
+}
+
+/** Leaves the tower and goes home for dinner. */
+function finishTrip(b: Battle): void {
+  const w = world!;
+  const names = b.heroUnits().map((u) => b.heroOf(u).name.split(' ')[0]);
+  const fallen = b.heroUnits().filter((u) => u.hp <= 0).map((u) => b.heroOf(u).name.split(' ')[0]);
+  const lines: string[] = [];
+  if (b.phase === 'cleared') lines.push(`You walk out of the tower after clearing floor ${b.floor}.`);
+  else if (b.phase === 'left') lines.push(`You leave by the start orb on floor ${b.floor}. Everything found today fades.`);
+  else lines.push(`No one is left standing on floor ${b.floor}.`);
+  if (fallen.length) lines.push(`Lost: ${fallen.join(', ')}.`);
+  else if (names.length > 1) lines.push(`${names.join(', ')} come home together.`);
+  w.exitTower();
+  const me = w.phase === 'town' ? w.player() : null;
+  if (me?.hero) lines.push(`You are level ${heroLevel(me.hero)} with ${me.hero.inventory.length} items in your bag (Value ${bagValue(me.hero)}). Deposit what the town needs at the fountain.`);
+  tripSummary = lines;
+  selectedAbility = null;
+  selectedIds.clear();
+  saveWorld();
+}
+
+document.addEventListener('keydown', (e) => {
+  const b = world?.battle;
+  if (!b || b.phase !== 'player' || battleScene.isPlaying()) return;
+  if (e.key === 'Escape') { selectedAbility = null; render(); }
+  if (e.key === 'Tab') {
+    e.preventDefault();
+    const order = b.livingHeroes().map((u) => u.heroIdx!);
+    const i = order.indexOf(b.active);
+    b.selectHero(order[(i + 1) % order.length]);
+    selectedAbility = null;
+    render();
+  }
+  if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); selectedAbility = null; act(() => b.endTurn()); }
+  const n = Number(e.key);
+  if (n >= 1 && n <= 4) {
+    const a = b.abilities()[n - 1];
+    if (a && b.abilityStatus(a).usable) onAbility(a);
+  }
+});
+
+// ---------- screens ----------
+
+function render(): void {
+  tooltip.hidden = true;
+  syncScenes();
+  if (!world) return renderTitle();
+  const w = world;
+  if (!w.openingSeen) return renderOpening();
+  if (w.phase === 'chooseHero') return renderChooseHero();
+  if (w.phase === 'noHeroes') return renderNoHeroes();
+  if (w.phase === 'tower' && w.battle) return renderBattle();
+  if (overlay === 'report') return renderReport();
+  if (w.pendingChoice) return renderChoice();
+  if (w.election) return renderElection();
+  if (overlay === 'gear') return renderGear();
+  if (overlay === 'journal') return renderJournal();
+  return renderTown();
+}
+
+function showScreen(...children: Array<Node | string>): void {
+  screen.classList.add('show');
+  screen.replaceChildren(...children);
+}
+
+function hideScreen(): void {
+  screen.classList.remove('show');
+  screen.replaceChildren();
+}
+
+function renderTitle(): void {
+  side.hidden = true;
+  let gender: Gender = 'f';
+  const nameInput = el('input', { type: 'text', value: 'Wren', maxlength: '20' });
+  const pick = el('div', { class: 'row' });
+  const drawPick = () => {
+    pick.replaceChildren(
+      button('Woman', () => { gender = 'f'; drawPick(); }, { cls: gender === 'f' ? 'selected' : '' }),
+      button('Man', () => { gender = 'm'; drawPick(); }, { cls: gender === 'm' ? 'selected' : '' }),
+    );
+  };
+  drawPick();
+  showScreen(
+    el('h1', {}, 'Tower and Town'),
+    el('p', { class: 'muted' }, 'Prototype: Larkspan Ford, a small river town, and the tower at its edge.'),
+    el('div', { class: 'card stack' },
+      el('h3', {}, 'Who comes out of the tower?'),
+      nameInput,
+      pick,
+      el('div', { class: 'small muted' }, 'Your class comes from who you turn out to be. You will find out when you arrive.'),
+      button('Begin', () => {
+        world = World.create((Date.now() ^ (Math.random() * 1e9)) >>> 0, nameInput.value.trim() || 'Wren', gender);
+        saveWorld();
+        render();
+      }, { cls: 'primary' }),
+    ),
+    el('div', { class: 'card stack', style: 'margin-top:14px' },
+      el('h3', {}, 'How it works'),
+      el('p', {}, 'Larkspan Ford lives on its fountain. Heroes climb the tower, bring back gear, and deposit its Value. Each night the fountain pays the town\'s upkeep. Enough left over and the town grows a level: new buildings, new jobs, and a town hall with a mayor at level 2.'),
+      el('p', {}, 'You are one hero among the townsfolk. Talk to people, help them at work, and you will learn who they are. Ask other heroes to climb with you: a party is up to four.'),
+      el('p', {}, 'Every climb starts at floor 1. Beat the boss and step on the gold orb to clear a floor, then go home with everything or take the door up. The blue start orb lets you walk out any time, but you lose everything found that day. Death is permanent.'),
+    ),
+  );
+}
+
+function renderOpening(): void {
+  const w = world!;
+  const me = w.player();
+  const cls = CLASSES[me.hero!.classId];
+  side.hidden = true;
+  showScreen(
+    el('div', { class: 'story' },
+      el('h1', {}, 'The tower flares'),
+      el('p', {}, 'It is just past dawn in Larkspan Ford. Mist sits on the river. Cobb is checking the eel weirs, Nell and Sefa are already in the flax, and the inn\'s chimney is smoking.'),
+      el('p', {}, 'Then the door at the foot of the tower blazes white. The light rolls across the ford, and when it fades, someone is lying on the stones.'),
+      el('p', {}, `That someone is you. Your name is ${me.name}. You remember nothing before the light, but a menu hangs in your mind: you are a ${cls.name}. ${cls.blurb}`),
+      el('p', {}, 'Brannoc, the town\'s only climbing hero, reaches you first. He helps you up and looks at you a long moment. "Good," he says. "I was getting tired of doing this alone."'),
+      el('p', { class: 'muted' }, 'Everyone here starts at level 1 and can wear level 1 gear. After that, your level is the highest floor you have cleared.'),
+      button('Get up', () => {
+        w.openingSeen = true;
+        selected = { kind: 'person', id: 'brannoc' };
+        saveWorld();
+        render();
+      }, { cls: 'primary' }),
+    ),
+  );
+}
+
+function renderChooseHero(): void {
+  const w = world!;
+  side.hidden = true;
+  const heroes = w.heroes().filter((p) => !p.isPlayer);
+  showScreen(
+    el('div', { class: 'story' },
+      el('h1', {}, 'You have fallen'),
+      el('p', {}, `${w.player().name} is gone. ${w.town.name} carries on, and so can you, as one of its heroes.`),
+      el('div', { class: 'stack' },
+        ...heroes.map((p) => button(`Continue as ${p.name}: ${roleLine(p)}, ${years(p)} years old`, () => {
+          w.continueAs(p.id);
+          selected = null;
+          dialogue = [];
+          saveWorld();
+          render();
+        })),
+      ),
+    ),
+  );
+}
+
+function renderNoHeroes(): void {
+  const w = world!;
+  side.hidden = true;
+  let gender: Gender = 'f';
+  const nameInput = el('input', { type: 'text', value: 'Ash', maxlength: '20' });
+  const pick = el('div', { class: 'row' });
+  const drawPick = () => {
+    pick.replaceChildren(
+      button('Woman', () => { gender = 'f'; drawPick(); }, { cls: gender === 'f' ? 'selected' : '' }),
+      button('Man', () => { gender = 'm'; drawPick(); }, { cls: gender === 'm' ? 'selected' : '' }),
+    );
+  };
+  drawPick();
+  showScreen(
+    el('div', { class: 'story' },
+      el('h1', {}, 'No heroes left'),
+      el('p', {}, `${w.town.name} has no one left to climb. About a week will pass with nothing in the fountain but what is already there. Then the tower will flare again.`),
+      el('div', { class: 'card stack' },
+        el('h3', {}, 'Who comes out next?'),
+        nameInput,
+        pick,
+        button('Wait for the tower', () => {
+          w.awaitNewHero(nameInput.value.trim() || 'Ash', gender);
+          overlay = 'report';
+          saveWorld();
+          render();
+        }, { cls: 'primary' }),
+      ),
+    ),
+  );
+}
+
+function renderReport(): void {
+  const w = world!;
+  const r = w.lastReport;
+  side.hidden = true;
+  const parts: Array<Node | string> = [el('h1', {}, `Night falls on day ${r?.day ?? w.day - 1}`)];
+  if (r) {
+    parts.push(el('p', {}, r.short ? `The fountain could not cover the ${r.upkeep} Value of upkeep.` : `The fountain paid ${r.upkeep} Value of upkeep.`));
+    for (const l of r.ledger) parts.push(el('p', { class: 'muted' }, l));
+    if (r.change) {
+      const c = r.change;
+      const box = el('div', { class: c.to > c.from ? 'levelup' : 'card warn' });
+      box.append(el('h2', {}, c.to > c.from ? `${w.town.name} grows to level ${c.to}!` : `${w.town.name} falls to level ${c.to}`));
+      if (c.looks) box.append(el('p', {}, c.looks));
+      if (c.added.length) box.append(el('p', {}, `New: ${c.added.map((id) => buildingDef(id).name).join(', ')}.`));
+      if (c.lost.length) box.append(el('p', {}, `Lost: ${c.lost.map((id) => buildingDef(id).name).join(', ')}.`));
+      if (c.promoted.length) box.append(el('p', {}, `New heroes: ${c.promoted.map((id) => w.person(id).name).join(', ')}.`));
+      if (c.to > c.from) box.append(el('p', { class: 'small' }, 'Every building grows a level and gains a little age: fancier, and a small boost to the work done there.'));
+      parts.push(box);
+    }
+    for (const d of r.departures) parts.push(el('p', { class: 'warn' }, d));
+  }
+  if (w.notices.length) parts.push(el('div', { class: 'stack tight' }, ...w.notices.map((n) => el('div', { class: 'notice' }, n))));
+  parts.push(button(`Wake up: day ${w.day}`, () => {
+    overlay = null;
+    w.notices = [];
+    tripSummary = [];
+    saveWorld();
+    render();
+  }, { cls: 'primary' }));
+  showScreen(el('div', { class: 'story' }, ...parts));
+}
+
+function renderElection(): void {
+  const w = world!;
+  const e = w.election!;
+  side.hidden = true;
+  if (!e.open) {
+    const ranked = Object.entries(e.votes).sort((a, b) => b[1] - a[1]);
+    showScreen(
+      el('div', { class: 'story' },
+        el('h1', {}, 'The votes are counted'),
+        ...ranked.map(([id, n]) => el('p', {}, `${w.person(id).name}: ${n} vote${n === 1 ? '' : 's'}`)),
+        el('p', { class: 'good' }, `${e.winner === w.playerId ? 'You are' : `${w.person(e.winner!).name} is`} the mayor of ${w.town.name}.`),
+        el('p', { class: 'muted' }, 'The mayor runs the town hall, makes the town a little more efficient, and picks between two buildings at levels 5, 10, 15 and 20.'),
+        button('Continue', () => { w.election = null; w.notices = []; saveWorld(); render(); }, { cls: 'primary' }),
+      ),
+    );
+    return;
+  }
+  const cands = e.candidates.map((id) => w.person(id));
+  showScreen(
+    el('div', { class: 'story' },
+      el('h1', {}, 'An election at the new town hall'),
+      el('p', {}, `${w.town.name} has a town hall now, and it needs a mayor. Every adult may stand. Your vote is private.`),
+      el('div', { class: 'stack tight' },
+        ...cands.map((p) => button(`${p.isPlayer ? 'Yourself' : p.name}: ${roleLine(p)}${p.isPlayer ? '' : `, ${feelingWord(feeling(p, w.playerId))} you`}`, () => {
+          w.castVote(p.id);
+          saveWorld();
+          render();
+        })),
+      ),
+    ),
+  );
+}
+
+function renderChoice(): void {
+  const w = world!;
+  const c = w.pendingChoice!;
+  side.hidden = true;
+  showScreen(
+    el('div', { class: 'story' },
+      el('h1', {}, `Level ${c.level}: the mayor's choice`),
+      el('p', {}, 'As mayor, you choose which of these two buildings the town raises. The other one won\'t come this time.'),
+      el('div', { class: 'stack' },
+        ...c.options.map((id) => {
+          const d = buildingDef(id);
+          const jobs = Object.entries(d.jobs[0] ?? {}).map(([j, n]) => `${n} ${jobName(j as JobId).toLowerCase()}`).join(', ');
+          const b = button('', () => { w.choose(id); saveWorld(); render(); });
+          b.append(el('h2', {}, d.name), el('p', {}, d.description), el('div', { class: 'small muted' }, jobs ? `Jobs: ${jobs}` : 'No jobs'));
+          return b;
+        }),
+      ),
+    ),
+  );
+}
+
+// ---------- gear ----------
+
+function renderGear(): void {
+  const w = world!;
+  const me = w.player();
+  const hero = w.playerHero();
+  side.hidden = false;
+  selectedIds = new Set([...selectedIds].filter((id) => hero.inventory.some((i) => i.id === id)));
+  const bag = el('div', { class: 'bag' });
+  for (let i = 0; i < INVENTORY_SLOTS; i++) {
+    const item = hero.inventory[i];
+    if (!item) { bag.append(el('div', { class: 'slot empty' }, '')); continue; }
+    const locked = !canEquip(hero, item);
+    const node = el('div', { class: `slot${item.rarity === 'rare' ? ' rare' : ''}${locked ? ' locked' : ''}${selectedIds.has(item.id) ? ' sel' : ''}` },
+      el('div', { class: 'name' }, item.name),
+      el('div', { class: 'muted' }, `F${item.floor} · V${item.value}`),
+    );
+    withTooltip(node, item, hero);
+    node.addEventListener('click', () => {
+      if (selectedIds.has(item.id)) selectedIds.delete(item.id); else selectedIds.add(item.id);
+      render();
+    });
+    bag.append(node);
+  }
+  const sel = hero.inventory.filter((i) => selectedIds.has(i.id));
+  const selValue = sel.reduce((n, i) => n + i.value, 0);
+  const one = sel.length === 1 ? sel[0] : null;
+  const actions = el('div', { class: 'row', style: 'margin-top:8px' },
+    button('Select all', () => { selectedIds = new Set(hero.inventory.map((i) => i.id)); render(); }, { cls: 'small', disabled: !hero.inventory.length }),
+    button(sel.length ? `Deposit ${sel.length} at the fountain (Value ${selValue})` : 'Deposit', () => {
+      const v = w.deposit(sel.map((i) => i.id));
+      message = `You deposit ${v} Value. The fountain brightens.`;
+      selectedIds.clear();
+      saveWorld();
+      render();
+    }, { cls: 'small primary', disabled: !sel.length }),
+    button('Equip', () => {
+      const res = equip(hero, one!.id);
+      message = res.ok ? `Equipped ${one!.name}.` : res.reason;
+      selectedIds.clear();
+      saveWorld();
+      render();
+    }, { cls: 'small', disabled: !one || !canEquip(hero, one), title: 'Select one item you can wear' }),
+    button(sel.length ? `Sell (${sel.reduce((n, i) => n + Math.max(1, Math.round(i.value * 0.6)), 0)} coins)` : 'Sell', () => {
+      let coins = 0;
+      for (const i of sel) coins += w.sell(i.id);
+      message = `Sold for ${coins} coins.`;
+      selectedIds.clear();
+      saveWorld();
+      render();
+    }, { cls: 'small', disabled: !sel.length || !w.canSell(), title: w.canSell() ? 'Coins for you, nothing for the fountain.' : 'Selling needs a market or a blacksmith.' }),
+    button('Discard', () => {
+      for (const i of sel) discard(hero, i.id);
+      selectedIds.clear();
+      saveWorld();
+      render();
+    }, { cls: 'small', disabled: !sel.length }),
+  );
+  const equipList = el('div', { class: 'equip-list' },
+    ...SLOTS.map((slot) => {
+      const item = hero.equipment[slot];
+      const node = el('div', { class: `slot${item?.rarity === 'rare' ? ' rare' : ''}${item ? '' : ' empty'}` },
+        el('span', { class: 'muted' }, SLOT_LABELS[slot]),
+        el('span', { class: 'name' }, item ? item.name : '(empty)'),
+      );
+      if (item) {
+        withTooltip(node, item, hero, 'Click to unequip');
+        node.addEventListener('click', () => {
+          const res = unequip(hero, slot);
+          message = res.ok ? '' : res.reason;
+          saveWorld();
+          render();
+        });
+      }
+      return node;
+    }),
+  );
+  showScreen(
+    el('div', { class: 'row spread' },
+      el('h1', {}, `${me.name}'s gear`),
+      button('Back to town', () => { overlay = null; render(); }),
+    ),
+    message ? el('p', { class: 'note' }, message) : '',
+    el('div', { class: 'cols' },
+      el('div', { class: 'card' },
+        el('h3', {}, `Bag ${hero.inventory.length}/${INVENTORY_SLOTS} · Value ${bagValue(hero)}`),
+        bag,
+        actions,
+        el('p', { class: 'tiny', style: 'margin-top:6px' }, 'Click items to select them. Hover for details. Depositing feeds the fountain and pleases the town.'),
+      ),
+      el('div', { class: 'stack' },
+        el('div', { class: 'card' }, el('h3', {}, 'Equipped'), equipList),
+        el('div', { class: 'card' }, el('h3', {}, `${CLASSES[hero.classId].name}, level ${heroLevel(hero)}`), statBlock(totalStats(hero))),
+      ),
+    ),
+  );
+  renderTownSide();
+}
+
+// ---------- journal ----------
+
+function renderJournal(): void {
+  const w = world!;
+  side.hidden = false;
+  const known = w.people.filter((p) => !p.isPlayer && (w.journal[p.id]?.length ?? 0) > 0);
+  showScreen(
+    el('div', { class: 'row spread' },
+      el('h1', {}, 'Journal'),
+      button('Back to town', () => { overlay = null; render(); }),
+    ),
+    el('p', { class: 'muted' }, 'What you have learned about people. Talk to them, help them at work, and watch what happens around town.'),
+    el('div', { class: 'journal' },
+      ...(known.length ? known.map((p) => el('div', { class: 'card stack tight' },
+        el('h2', {}, `${p.name}${p.gone ? ` (${p.gone === 'left' ? 'left town' : 'gone'})` : ''}`),
+        el('div', { class: 'small muted' }, roleLine(p)),
+        el('ul', { class: 'facts' }, ...w.journal[p.id].map((e) => el('li', {}, `${e.text} `, el('span', { class: 'tiny' }, `(day ${e.day})`)))),
+      )) : [el('p', {}, 'Nothing yet.')]),
+    ),
+  );
+  renderTownSide();
+}
+
+// ---------- town ----------
+
+function renderTown(): void {
+  hideScreen();
+  side.hidden = false;
+  renderTownSide();
+}
+
+function renderTownSide(): void {
+  const w = world!;
+  const me = w.player();
+  const hero = w.playerHero();
+  const L = w.town.level;
+  const dues = upkeep(L);
+  const next = levelCost(L + 1);
+  const parts: Array<Node | string> = [];
+
+  parts.push(el('div', { class: 'stack tight' },
+    el('div', { class: 'row spread' },
+      el('h2', {}, `${w.town.name} · level ${L}`),
+      el('span', { class: 'pill' }, `Day ${w.day} · ${w.clock()}`),
+    ),
+    el('div', { class: 'small' }, `Fountain ${w.town.reserve} Value · upkeep ${dues} a night`),
+    bar('gold', Math.max(0, w.town.reserve - dues), next),
+    el('div', { class: 'tiny' }, `Level ${L + 1} needs ${next} left over after upkeep. Heroes: ${w.heroes().length} (the town needs more than ${L}).`),
+    w.town.reserve < dues ? el('div', { class: 'warn' }, `Short by ${dues - w.town.reserve}. Deposit before night or the town drops a level.`) : '',
+    w.heroes().length < heroesNeeded(L) ? el('div', { class: 'warn' }, `Only ${w.heroes().length} hero${w.heroes().length === 1 ? '' : 'es'}. The town needs at least ${heroesNeeded(L)}.`) : '',
+  ));
+
+  parts.push(el('div', { class: 'row spread' },
+    el('div', { class: 'small' }, el('b', {}, me.name), ` · ${CLASSES[hero.classId].name} ${heroLevel(hero)} · ${me.coins} coins · bag ${hero.inventory.length}/${INVENTORY_SLOTS}`),
+  ));
+  parts.push(el('div', { class: 'row' },
+    button('Gear and bag', () => { overlay = overlay === 'gear' ? null : 'gear'; message = ''; render(); }, { cls: `small${overlay === 'gear' ? ' selected' : ''}` }),
+    button('Journal', () => { overlay = overlay === 'journal' ? null : 'journal'; render(); }, { cls: `small${overlay === 'journal' ? ' selected' : ''}` }),
+  ));
+
+  if (w.notices.length) {
+    parts.push(el('div', { class: 'stack tight' },
+      ...w.notices.map((n) => el('div', { class: 'notice' }, n)),
+      button('OK', () => { w.notices = []; saveWorld(); render(); }, { cls: 'small' }),
+    ));
+  }
+  if (tripSummary.length) {
+    parts.push(el('div', { class: 'notice' }, ...tripSummary.map((l) => el('div', {}, l))));
+  }
+
+  if (selected?.kind === 'person') {
+    const p = w.people.find((x) => x.id === selected!.id);
+    if (p && !p.gone) parts.push(personPanel(w, p));
+  } else if (selected?.kind === 'building' && w.hasBuilding(selected.id)) {
+    parts.push(buildingPanel(w, selected.id));
+  } else {
+    parts.push(el('div', { class: 'tiny' }, 'Click a person on the map to talk to them, or a building to see who works there.'));
+  }
+
+  parts.push(todayPanel(w));
+
+  parts.push(el('div', { style: 'margin-top:auto' },
+    button(confirmNewGame ? 'Click again to erase this world' : 'New game', () => {
+      if (!confirmNewGame) { confirmNewGame = true; render(); return; }
+      confirmNewGame = false;
+      clearSave();
+      world = null;
+      selected = null;
+      overlay = null;
+      render();
+    }, { cls: confirmNewGame ? 'small warn-btn' : 'small' }),
+  ));
+  side.replaceChildren(...parts);
+  if (confirmNewGame) setTimeout(() => { if (confirmNewGame) { confirmNewGame = false; render(); } }, 4000);
+}
+
+function personPanel(w: World, p: Person): HTMLElement {
+  const me = w.player();
+  const f = feeling(p, me.id);
+  const partner = partnerOf(p);
+  const bond = p.bonds[me.id];
+  const box = el('div', { class: 'card stack tight' });
+  box.append(
+    el('div', { class: 'row spread' }, el('h2', {}, p.name), el('span', { class: 'tiny' }, `${years(p)} years`)),
+    el('div', { class: 'small' }, roleLine(p)),
+    el('div', { class: 'small muted' }, `Looks ${moodWord(p.mood)}. ${first(p)} ${feelingWord(f)} you.${bond ? ` ${bond === 'spouse' ? 'Your spouse.' : bond === 'engaged' ? 'Engaged to you.' : 'Courting you.'}` : partner && partner !== me.id ? ` ${p.bonds[partner] === 'spouse' ? 'Married' : 'Spoken for'}.` : ''}`),
+  );
+  const court = w.canCourt(p.id);
+  box.append(el('div', { class: 'row' },
+    button('Talk (30m)', () => {
+      const r = w.talkTo(p.id);
+      dialogue = r.lines;
+      learned = r.facts;
+      saveWorld();
+      render();
+    }, { cls: 'small', disabled: !w.canAct(30) }),
+    button('Help at work (1h)', () => {
+      const r = w.helpWork(p.id);
+      dialogue = r.lines;
+      learned = r.facts;
+      saveWorld();
+      render();
+    }, { cls: 'small', disabled: !w.canAct(60) || !p.job || p.job === 'hero', title: p.job && p.job !== 'hero' ? 'Working beside someone shows how good they are at it.' : 'No work to help with.' }),
+    button('Give 5 coins', () => {
+      dialogue = [w.gift(p.id, { coins: 5 })];
+      learned = [];
+      saveWorld();
+      render();
+    }, { cls: 'small', disabled: me.coins < 5 || !w.canAct(15) }),
+    court.ok || bond
+      ? button(bond === 'courting' ? 'Spend time (1h)' : bond === 'engaged' ? 'Spend time (1h)' : 'Court (1h)', () => {
+        dialogue = [w.court(p.id)];
+        learned = [];
+        saveWorld();
+        render();
+      }, { cls: 'small', disabled: !court.ok || !w.canAct(60) || bond === 'spouse', title: court.reason ?? '' })
+      : '',
+  ));
+  const hero = w.playerHero();
+  if (hero.inventory.length) {
+    const sel = el('select', { class: 'small' }, ...hero.inventory.map((i) => el('option', { value: i.id }, `${i.name} (V${i.value})`)));
+    box.append(el('div', { class: 'row' }, sel, button('Give item', () => {
+      dialogue = [w.gift(p.id, { itemId: sel.value })];
+      learned = [];
+      saveWorld();
+      render();
+    }, { cls: 'small', disabled: !w.canAct(15) })));
+  }
+  if (p.role === 'hero' && !p.isPlayer) {
+    const inParty = w.party.includes(p.id);
+    const assign = el('select', { class: 'small' }, ...(['climb', 'rest', 'guard'] as Assignment[]).map((a) => {
+      const o = el('option', { value: a }, a === 'climb' ? 'Climb on their own' : a === 'rest' ? 'Rest today' : 'Guard the town');
+      if (p.assignment === a) o.selected = true;
+      return o;
+    }));
+    assign.addEventListener('change', () => { w.setAssignment(p.id, assign.value as Assignment); saveWorld(); render(); });
+    box.append(el('div', { class: 'row' },
+      inParty
+        ? button(`${first(p)} climbs with you. Leave them behind`, () => { w.uninvite(p.id); render(); }, { cls: 'small' })
+        : button(`Ask ${first(p)} to climb with you`, () => {
+          const r = w.invite(p.id);
+          dialogue = [r.ok ? `${first(p)} nods. "Floor 1, then. Let's go."` : r.reason ?? 'Not now.'];
+          render();
+        }, { cls: 'small', disabled: w.climbedToday || w.time >= TOWER_CLOSES }),
+      el('span', { class: 'tiny' }, 'Otherwise:'),
+      assign,
+    ));
+  }
+  if (dialogue.length) box.append(el('div', { class: 'dialogue' }, ...dialogue.map((l) => el('p', {}, l))));
+  if (learned.length) box.append(el('div', { class: 'good' }, `New in your journal: ${learned.join(' ')}`));
+  const known = w.journal[p.id] ?? [];
+  if (known.length) {
+    box.append(el('details', {}, el('summary', { class: 'small' }, `What you know (${known.length})`), el('ul', { class: 'facts' }, ...known.map((e) => el('li', {}, e.text)))));
+  }
+  return box;
+}
+
+function buildingPanel(w: World, defId: string): HTMLElement {
+  const b = w.building(defId)!;
+  const d = buildingDef(defId);
+  const board = w.jobBoard().filter((s) => s.building === defId);
+  const boost = Math.round((ageBoost(b) - 1) * 100);
+  return el('div', { class: 'card stack tight' },
+    el('h2', {}, d.name),
+    el('div', { class: 'small muted' }, `Level ${b.level} · ${fanciness(b)}${boost ? ` · +${boost}% from age` : ''}`),
+    el('div', { class: 'small' }, d.description),
+    ...(board.length
+      ? board.map((s) => el('div', { class: 'small' },
+        `${jobName(s.job)}: ${s.workers.length}/${s.slots} `,
+        ...s.workers.map((p) => {
+          const a = el('a', { class: 'plink', href: '#' }, first(p));
+          a.addEventListener('click', (e) => { e.preventDefault(); selectThing({ kind: 'person', id: p.id }); });
+          return el('span', {}, a, ' ');
+        }),
+      ))
+      : [el('div', { class: 'tiny' }, 'No jobs here.')]),
+    Object.keys(jobSlots(b)).length ? el('div', { class: 'tiny' }, 'Job slots grow as the building levels up with the town.') : '',
+  );
+}
+
+function todayPanel(w: World): HTMLElement {
+  const box = el('div', { class: 'card stack tight' });
+  box.append(el('h3', {}, 'Today'));
+  const party = w.partyPeople();
+  // breakfast
+  if (w.hasBuilding('inn') && !w.climbedToday) {
+    if (w.ateToday) {
+      const rb = w.restBonus();
+      box.append(el('div', { class: 'good' }, `Ate the ${MEALS[w.ateToday].name.toLowerCase()}: +${rb.hp} HP, +${rb.mp} MP, +${rb.def} Def until you leave the tower.`));
+    } else {
+      box.append(el('div', { class: 'row' }, ...(Object.keys(MEALS) as MealId[]).map((m) => button(`${MEALS[m].name.replace(/ \(.*\)/, '')}: ${w.mealPrice(m)}c`, () => {
+        const r = w.eat(m);
+        message = r.ok ? '' : r.reason ?? '';
+        saveWorld();
+        render();
+      }, { cls: 'small', disabled: !w.canEat() || w.player().coins < w.mealPrice(m), title: `Breakfast at the inn for the party (${party.length}). Rest Bonus until you leave the tower.` }))));
+    }
+  }
+  // the climb
+  const can = w.canEnterTower();
+  box.append(el('div', { class: 'small' }, `Party: ${party.map((p) => (p.isPlayer ? 'you' : first(p))).join(', ')}${party.length < 4 ? ' (ask heroes to join from their panel)' : ''}`));
+  box.append(button(can.ok ? 'Climb from floor 1' : can.reason ?? 'Not now', () => {
+    selectedAbility = null;
+    message = '';
+    tripSummary = [];
+    overlay = null;
+    w.enterTower();
+    saveWorld();
+    render();
+  }, { cls: 'primary', disabled: !can.ok }));
+  // heroes
+  const others = w.heroes().filter((p) => !p.isPlayer);
+  if (others.length) {
+    box.append(el('div', { class: 'tiny' }, 'Heroes: ', ...others.map((p) => {
+      const a = el('a', { class: 'plink', href: '#' }, `${first(p)} (${p.hero ? heroLevel(p.hero) : 1}, ${w.party.includes(p.id) ? 'with you' : p.assignment})`);
+      a.addEventListener('click', (e) => { e.preventDefault(); selectThing({ kind: 'person', id: p.id }); });
+      return el('span', {}, a, ' ');
+    })));
+  }
+  if (w.npcClimbsDone && w.climbReports.length) {
+    box.append(el('div', { class: 'stack tight' }, ...w.climbReports.map((r) => el('div', { class: r.fell ? 'warn' : 'small' }, r.text))));
+  }
+  if (message) box.append(el('div', { class: 'note' }, message));
+  // sleep
+  box.append(button(w.time >= DINNER ? `Sleep (upkeep ${upkeep(w.town.level)})` : `Skip to dinner and sleep (upkeep ${upkeep(w.town.level)})`, () => {
+    w.endDay();
+    overlay = 'report';
+    selected = selected?.kind === 'building' ? selected : null;
+    dialogue = [];
+    learned = [];
+    message = '';
+    saveWorld();
+    render();
+  }, { cls: 'small' }));
+  // around town
+  const recent = w.moments.filter((m) => m.day >= w.day - 1).slice(-6).reverse();
+  if (recent.length) {
+    box.append(el('h3', { style: 'margin-top:6px' }, 'Around town'));
+    for (const m of recent) box.append(el('div', { class: `tiny${m.big ? ' good' : ''}` }, `${m.day === w.day ? '' : 'Yesterday '}${fmtTime(m.time)}: ${m.text}`));
+  }
+  return box;
+}
+
+// ---------- battle ----------
+
+function battleBag(b: Battle): HTMLElement {
   const hero = b.hero;
   const st = b.equipStatus();
   const wearable = hero.inventory.filter((i) => canEquip(hero, i));
   const box = el('details', { class: 'battle-bag' });
   if (bagOpen) box.setAttribute('open', '');
   box.addEventListener('toggle', () => { bagOpen = box.open; });
-  box.append(el('summary', {}, `Bag: ${wearable.length} item${wearable.length === 1 ? '' : 's'} you can wear`));
+  box.append(el('summary', {}, `${hero.name.split(' ')[0]}'s bag: ${hero.inventory.length}/${INVENTORY_SLOTS}, ${wearable.length} wearable`));
   if (!hero.inventory.length) box.append(el('div', { class: 'muted' }, 'Empty.'));
-  else box.append(el('div', { class: 'kbd' }, st.usable ? (st.costsAction ? 'Equipping takes your action while enemies hunt you.' : 'No one is hunting you, so equipping is free.') : (st.reason ?? '')));
+  else box.append(el('div', { class: 'kbd' }, st.usable ? (st.costsAction ? 'Equipping takes this hero\'s action while enemies hunt you.' : 'No one is hunting you, so equipping is free.') : (st.reason ?? '')));
   const list = el('div', { class: 'bag-list' });
   for (const item of hero.inventory) {
     const ok = canEquip(hero, item);
@@ -569,31 +936,42 @@ function battleBag(b: NonNullable<Game['battle']>): HTMLElement {
         if (!res.ok) message = res.reason;
       });
     }, { cls: `small${item.rarity === 'rare' ? ' rare-text' : ''}`, disabled: !ok || !st.usable });
-    withTooltip(btn, item, ok ? (cur ? `Replaces ${cur.name}` : 'Fills an empty slot') : undefined);
+    withTooltip(btn, item, hero, ok ? (cur ? `Replaces ${cur.name}` : 'Fills an empty slot') : undefined);
     list.append(btn);
   }
   box.append(list);
   return box;
 }
 
-/** While a turn replays: same panel, buttons off. */
-function renderBattleBusy(): void {
-  for (const btn of side.querySelectorAll('button')) btn.disabled = true;
-}
-
 function renderBattle(): void {
-  const g = game!;
-  const b = g.battle!;
-  const hero = g.requireHero();
+  const w = world!;
+  const b = w.battle!;
   const h = b.heroUnit();
-  screen.classList.remove('show');
+  hideScreen();
   side.hidden = false;
 
-  const status = b.phase !== 'player'
-    ? ''
-    : b.bossDefeated
-      ? 'Floor cleared. Walk next to the chest to open it, then climb on or head home.'
-      : `Turn ${b.turn} · ${b.heroMoved ? 'moved' : 'move available'} · ${b.heroActed ? 'acted' : 'action available'}`;
+  const rows = el('div', { class: 'stack tight' },
+    ...b.heroUnits().map((u) => {
+      const hero = b.heroOf(u);
+      const fallen = u.hp <= 0;
+      const row = el('div', { class: `party-row${u.heroIdx === b.active ? ' active' : ''}${fallen ? ' fallen' : ''}` },
+        el('div', { class: 'row spread small' },
+          el('b', {}, `${hero.name.split(' ')[0]} · ${CLASSES[hero.classId].name} ${heroLevel(hero)}`),
+          el('span', { class: 'tiny' }, fallen ? 'fallen' : `${u.moved ? 'moved' : 'can move'} · ${u.acted ? 'acted' : 'can act'}`),
+        ),
+        el('div', { class: 'row spread tiny' }, el('span', {}, `HP ${u.hp}/${u.maxHp}`), el('span', {}, `MP ${u.mp}/${u.maxMp}`)),
+        bar('hp', u.hp, u.maxHp),
+        bar('mp', u.mp, u.maxMp),
+      );
+      if (!fallen) row.addEventListener('click', () => { if (b.selectHero(u.heroIdx!)) { selectedAbility = null; render(); } });
+      return row;
+    }),
+  );
+
+  let status = '';
+  if (b.phase === 'cleared') status = `Floor ${b.floor} cleared. Go home with everything, or take the door up. You recover 30% HP and MP on the stairs.`;
+  else if (b.bossOrb) status = 'The boss is down. Open the chest, then step on the gold orb to clear the floor.';
+  else status = `Turn ${b.turn}. Commanding ${b.hero.name.split(' ')[0]}${b.heroUnits().length > 1 ? ' (Tab or click to switch)' : ''}.`;
 
   const abil = el('div', { class: 'abilities' },
     ...b.abilities().map((a, i) => {
@@ -609,47 +987,43 @@ function renderBattle(): void {
     ...b.log.filter((e) => e.text).slice(-40).map((e) => el('div', { class: e.kind }, e.text)),
   );
 
-  const bonus = b.bonus;
-  const bonusText = [bonus.hp ? `+${bonus.hp} HP` : '', bonus.mp ? `+${bonus.mp} MP` : '', bonus.def ? `+${bonus.def} Def` : ''].filter(Boolean).join(', ');
-  const bagFull = hero.inventory.length >= INVENTORY_SLOTS;
+  const controls = el('div', { class: 'row' });
+  if (b.phase === 'player') {
+    controls.append(button('End turn (Space)', () => { selectedAbility = null; act(() => b.endTurn()); }, { cls: 'primary' }));
+    if (b.onStartOrb()) {
+      controls.append(button('Leave by the start orb', () => { b.leave(); afterBattleAction(); }, { cls: 'warn-btn', title: 'The whole party walks out. Everything found in the tower today is lost, even gear someone put on.' }));
+    }
+  } else if (b.phase === 'cleared') {
+    controls.append(
+      button('Leave the tower with everything', () => { finishTrip(b); render(); }, { cls: 'primary' }),
+      button(`Take the door to floor ${b.floor + 1}`, () => {
+        selectedAbility = null;
+        message = '';
+        w.climbOn();
+        render();
+      }),
+    );
+  }
 
   side.replaceChildren(
     el('div', {},
       el('h2', {}, `Floor ${b.floor}`),
-      el('div', { class: 'muted' }, `${hero.name} · Level ${heroLevel(hero)} · Bag ${hero.inventory.length}/${INVENTORY_SLOTS} (Value ${bagValue(hero)}) · Coins ${hero.coins}`),
-      bonusText ? el('div', { class: 'good', style: 'font-size:12px' }, `Trip bonus: ${bonusText}`) : '',
-      bagFull ? el('div', { class: 'warn', style: 'font-size:12px' }, 'Your bag is full. New loot will be left behind.') : '',
+      el('div', { class: 'tiny' }, `Tower time so far: ${w.tripHours.toFixed(1)} hours. Outside, it is ${w.clock()}.`),
     ),
-    el('div', {},
-      el('div', { class: 'row', style: 'justify-content:space-between;font-size:13px' }, el('span', {}, 'HP'), el('span', {}, `${h.hp}/${h.maxHp}`)),
-      bar('hp', h.hp, h.maxHp),
-      el('div', { class: 'row', style: 'justify-content:space-between;font-size:13px;margin-top:4px' }, el('span', {}, 'MP'), el('span', {}, `${h.mp}/${h.maxMp}`)),
-      bar('mp', h.mp, h.maxMp),
-    ),
-    el('div', { class: 'muted', style: 'font-size:13px' }, status),
-    message ? el('div', { style: 'font-size:13px;color:#ffcf7a' }, message) : '',
-    selectedAbility ? el('div', { style: 'font-size:13px;color:#e2b45a' }, `Choose a target for ${selectedAbility.name} (Esc to cancel).`) : '',
-    abil,
+    rows,
+    el('div', { class: 'small muted' }, status),
+    message ? el('div', { class: 'small', style: 'color:#ffcf7a' }, message) : '',
+    selectedAbility ? el('div', { class: 'small', style: 'color:#e2b45a' }, `Choose a target for ${selectedAbility.name} (Esc to cancel).`) : '',
+    h.hp > 0 && b.phase === 'player' ? abil : '',
     battleBag(b),
-    el('div', { class: 'row' },
-      button('End turn (Space)', () => { selectedAbility = null; act(() => b.endTurn()); }, { disabled: b.phase !== 'player', cls: 'primary' }),
-      b.bossDefeated
-        ? button(`Climb to floor ${b.floor + 1}`, () => {
-          selectedAbility = null;
-          message = '';
-          g.climb();
-          render();
-        }, { disabled: b.phase !== 'player', title: 'Keep going. You recover 30% of your HP and MP on the stairs.' })
-        : '',
-      button(b.bossDefeated ? 'Exit, head home' : 'Leave early', () => { b.leave(); afterBattleAction(); }, {
-        disabled: !b.canLeave(),
-        title: b.canLeave() ? (b.bossDefeated ? 'Head home with your loot.' : 'Keep your loot, but this floor stays uncleared.') : "You can't leave while enemies are hunting you.",
-      }),
-    ),
+    controls,
+    el('div', { class: 'tiny' }, 'Blue orb: the way out, losing today\'s finds. Gold orb: appears when the boss falls; step on it to clear the floor.'),
     log,
   );
   log.scrollTop = log.scrollHeight;
 }
 
+// Test hook for automated browser checks.
+(window as unknown as Record<string, unknown>).__tt = { world: () => world, render, smartTurn, finishTrip };
 
 render();

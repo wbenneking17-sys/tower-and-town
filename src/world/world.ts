@@ -10,7 +10,7 @@ import { ageBoost, buildingDef, jobSlots, pickBuilding, RARITY_WEIGHT, rollExtra
 import type { Building } from './buildings';
 import { rollMoment } from './events';
 import type { Moment } from './events';
-import { JOBS, jobName } from './jobs';
+import { JOBS, aJob, jobName } from './jobs';
 import type { JobId } from './jobs';
 import { LARKSPAN, makeLarkspanPeople } from './larkspan';
 import { adjustFeeling, DAYS_PER_YEAR, feeling, isAdult, partnerOf, randomPersonality, rollProficiency, years } from './people';
@@ -692,7 +692,7 @@ export class World {
       p.outOfWorkDays = 0;
       best.workers.push(p);
       p.mood = Math.min(100, p.mood + (was ? 5 : 15));
-      this.moments.push({ day: this.day, time: this.time, text: was ? `${p.name.split(' ')[0]} leaves ${jobName(was).toLowerCase()} work to become a ${jobName(best.job).toLowerCase()}.` : `${p.name.split(' ')[0]} finds work as a ${jobName(best.job).toLowerCase()}.`, who: [p.id] });
+      this.moments.push({ day: this.day, time: this.time, text: was ? `${p.name.split(' ')[0]} leaves ${jobName(was).toLowerCase()} work to become ${aJob(best.job)}.` : `${p.name.split(' ')[0]} finds work as ${aJob(best.job)}.`, who: [p.id] });
     }
   }
 
@@ -916,10 +916,10 @@ export class World {
     for (let i = 0; i < n; i++) {
       const cands = this.living().filter((p) => p.role === 'townsfolk' && years(p) >= 16 && years(p) <= 60);
       if (!cands.length) break;
-      const total = cands.reduce((s, p) => s + p.proficiency.hero ** 2, 0);
+      const total = cands.reduce((s, p) => s + p.proficiency.hero ** 4, 0);
       let x = this.rng.next() * total;
       let pick = cands[0];
-      for (const c of cands) { x -= c.proficiency.hero ** 2; if (x <= 0) { pick = c; break; } }
+      for (const c of cands) { x -= c.proficiency.hero ** 4; if (x <= 0) { pick = c; break; } }
       pick.role = 'hero';
       pick.job = 'hero';
       pick.workplace = null;
