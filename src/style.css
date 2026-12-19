@@ -1,0 +1,75 @@
+:root {
+  --bg: #15171c;
+  --panel: #1e2129;
+  --panel2: #262a34;
+  --line: #343946;
+  --text: #e6e2d8;
+  --muted: #9a9da8;
+  --gold: #e2b45a;
+  --hp: #d0574f;
+  --mp: #4f86d0;
+  --rare: #c08cff;
+  --good: #6fbf73;
+  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  color: var(--text);
+  background: var(--bg);
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+#app { display: flex; gap: 16px; padding: 16px; min-height: 100vh; align-items: flex-start; justify-content: center; }
+#stage { position: relative; }
+#game canvas { display: block; border-radius: 8px; }
+#screen { position: absolute; inset: 0; display: none; background: var(--bg); border-radius: 8px; overflow: auto; padding: 24px; }
+#screen.show { display: block; }
+#side { width: 340px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+h1 { font-size: 28px; margin: 0 0 4px; color: var(--gold); letter-spacing: 0.5px; }
+h2 { font-size: 16px; margin: 0 0 6px; color: var(--gold); }
+h3 { font-size: 13px; margin: 0 0 4px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.6px; }
+p { margin: 0 0 8px; line-height: 1.45; }
+.muted { color: var(--muted); }
+button {
+  background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 6px;
+  padding: 8px 10px; font: inherit; cursor: pointer; text-align: left;
+}
+button:hover:not(:disabled) { border-color: var(--gold); }
+button:disabled { opacity: 0.45; cursor: default; }
+button.primary { background: #3b3320; border-color: var(--gold); color: var(--gold); font-weight: 600; text-align: center; }
+button.selected { border-color: var(--gold); background: #3b3320; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; }
+.bar { height: 10px; background: #0e0f12; border-radius: 5px; overflow: hidden; }
+.bar > div { height: 100%; }
+.bar.hp > div { background: var(--hp); }
+.bar.mp > div { background: var(--mp); }
+.stat-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 12px; font-size: 13px; }
+.stat-grid span:nth-child(even) { text-align: right; }
+.abilities { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.abilities button { font-size: 13px; }
+.abilities small { display: block; color: var(--muted); font-size: 11px; }
+.log { background: #111318; border-radius: 6px; padding: 8px; font-size: 12px; height: 170px; overflow-y: auto; line-height: 1.4; }
+.log div { margin-bottom: 2px; }
+.log .loot { color: var(--gold); }
+.log .attack { color: #e6a29d; }
+.log .heal { color: var(--good); }
+.log .telegraph { color: #ff7b5c; font-weight: 600; }
+.bag { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.slot { min-height: 54px; background: #111318; border: 1px solid var(--line); border-radius: 6px; padding: 5px; font-size: 11px; line-height: 1.25; cursor: pointer; }
+.slot.empty { cursor: default; color: #444; }
+.slot.rare { border-color: var(--rare); }
+.slot.locked .name { color: var(--muted); }
+.slot .name { font-weight: 600; }
+.slot.rare .name { color: var(--rare); }
+.slot.sel { outline: 2px solid var(--gold); }
+.equip-list { display: grid; grid-template-columns: 1fr; gap: 6px; }
+.equip-list .slot { min-height: 0; display: flex; justify-content: space-between; gap: 8px; }
+.cols { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; }
+.class-pick { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 12px 0; }
+.class-pick button { padding: 14px; }
+input[type=text] { background: #111318; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 8px; font: inherit; width: 100%; }
+#tooltip { position: fixed; z-index: 10; pointer-events: none; background: #0d0e11; border: 1px solid var(--gold); border-radius: 6px; padding: 8px 10px; font-size: 12px; max-width: 260px; line-height: 1.4; }
+#tooltip .t-name { font-weight: 700; color: var(--gold); }
+#tooltip .t-rare { color: var(--rare); }
+.floors { display: flex; flex-wrap: wrap; gap: 6px; }
+.floors button { min-width: 44px; text-align: center; }
+.kbd { font-size: 11px; color: var(--muted); }
+#side[hidden] { display: none; }
