@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Battle, HEIGHT, LANDING_REST, WIDTH, generateLayout, hitChance, mitigate, newTrip } from '../src/core/battle';
+import { rawFor, Battle, HEIGHT, LANDING_REST, WIDTH, generateLayout, hitChance, mitigate, newTrip } from '../src/core/battle';
 import { autoplayFloor, smartTurn } from '../src/core/autoplay';
 import { addToInventory, canEquip, equip, heroLevel, newHero, totalStats, unequip } from '../src/core/hero';
 import { generateItem, itemValue } from '../src/core/items';
@@ -190,7 +190,7 @@ describe('battles', () => {
     expect(b.phase).toBe('lost');
   });
 
-  it('floor 1 with starter gear is a struggle, not a walkover (careful bot wins 40-95%)', () => {
+  it('floor 1 with starter gear is a struggle (careful bot wins 20-70%, aiming near 40%)', () => {
     for (const cls of ['bulwark', 'lumen'] as const) {
       let wins = 0;
       for (let seed = 1; seed <= 40; seed++) {
@@ -198,8 +198,8 @@ describe('battles', () => {
         for (let t = 0; t < 250 && b.phase === 'player' && !b.bossDefeated; t++) smartTurn(b);
         if (b.bossDefeated) wins++;
       }
-      expect(wins).toBeGreaterThanOrEqual(16);
-      expect(wins).toBeLessThanOrEqual(38);
+      expect(wins).toBeGreaterThanOrEqual(8);
+      expect(wins).toBeLessThanOrEqual(28);
     }
   });
 
@@ -229,5 +229,40 @@ describe('battles', () => {
     expect(b.equipStatus().costsAction).toBe(true);
     expect(b.heroEquip(c.id).ok).toBe(true);
     expect(hero.equipment.feet?.id).toBe(c.id);
+  });
+
+  it('armor: big hits punch through, small hits bounce off', () => {
+    expect(mitigate(10, 0)).toBe(10);
+    expect(mitigate(10, 10)).toBe(5);
+    expect(mitigate(10, 90)).toBe(1);
+    expect(mitigate(100, 100)).toBe(50);
+    expect(mitigate(Math.round(rawFor(30, 80)), 80)).toBe(30);
+  });
+
+  it('a floor is the same whoever enters; better gear just takes less', () => {
+    const rookie = newHero('Rook', 'lumen');
+    const vet = newHero('Vet', 'bulwark');
+    vet.highestCleared = 7;
+    const solo = new Battle(rookie, 1, 77);
+    const party = new Battle([rookie, vet], 1, 77);
+    const stats = (b: Battle) => b.enemies().map((e) => `${e.enemyType}:${e.hp}:${e.stats.dmg}`).sort().join(',');
+    expect(stats(party)).toBe(stats(solo));
+  });
+
+  it('needlers shoot the least armored hero in reach; the boss chases whoever hit it last', () => {
+    const a = newHero('Tank', 'bulwark');
+    const c = newHero('Caster', 'lumen');
+    const b = new Battle([a, c], 1, 5);
+    const needler = b.enemies().find((e) => e.enemyType === 'needler');
+    const [ha, hc] = b.heroUnits();
+    if (needler) {
+      ha.x = needler.x + 1; ha.y = needler.y;
+      hc.x = needler.x + 3; hc.y = needler.y;
+      expect(b.targetFor(needler)?.id).toBe(hc.id);
+    }
+    const boss = b.enemies().find((e) => e.isBoss)!;
+    ha.x = boss.x + 1; ha.y = boss.y;
+    boss.lastHitBy = hc.id;
+    expect(b.targetFor(boss)?.id).toBe(hc.id);
   });
 });

@@ -39,6 +39,8 @@ export interface Unit {
   statuses: Statuses;
   /** Boss turn counter, for its telegraphed attack. */
   bossTurns: number;
+  /** The last hero to hit this enemy (the boss goes after them). */
+  lastHitBy?: string;
 }
 
 export interface Point {
@@ -115,9 +117,18 @@ export const LANDING_REST = 0.3;
 export const WIDTH = 14;
 export const HEIGHT = 9;
 
-/** Damage after Defense: Defense reduces damage by def / (def + 100). */
+/**
+ * Damage after Defense: big hits punch through armor, small hits bounce off.
+ * damage = hit x hit / (hit + Defense), at least 1.
+ */
 export function mitigate(raw: number, def: number): number {
-  return Math.max(1, Math.round(raw * (100 / (100 + Math.max(0, def)))));
+  if (raw <= 0) return 1;
+  return Math.max(1, Math.round((raw * raw) / (raw + Math.max(0, def))));
+}
+
+/** The raw hit that lands for `landed` damage against `def` Defense (the inverse of mitigate). */
+export function rawFor(landed: number, def: number): number {
+  return (landed + Math.sqrt(landed * landed + 4 * landed * Math.max(0, def))) / 2;
 }
 
 /** Chance to land a hit: Hit Chance reduced by the target's Dodge. */
@@ -131,7 +142,7 @@ export function hitChance(hit: number, dodge: number): number {
  * rising to a full set of that floor's gear by floor 4. Everyone has a weapon from the start.
  */
 export function referenceHero(floor: number): { hp: number; def: number; dmg: number } {
-  const kit = Math.min(1, 0.5 + 0.17 * (floor - 1));
+  const kit = floor === 1 ? 0.5 : 1;
   return { hp: (72 + 18 * floor) * kit, def: (40 + 7.4 * floor) * kit, dmg: 8 + 3.7 * floor };
 }
 
@@ -144,17 +155,21 @@ export const ENEMY_TUNING: Record<EnemyType, { hitShare: number; hitsToKill: num
 };
 
 /** How much weaker a floor's enemies are for each level the hero is above it. */
-export const BELOW_LEVEL_DAMAGE = 0.45;
-export const BELOW_LEVEL_HP = 0.7;
 
-export function enemyStats(type: EnemyType, floor: number, heroLvl = floor): { stats: Stats; hp: number; range: number; move: number } {
+/** Floors 2 to 9 hit a little harder: a lone hero in gear for the floor should win about half the time. */
+export const EARLY_BITE = 0.3;
+export function earlyBite(floor: number): number {
+  return floor <= 1 ? 1 : 1 + EARLY_BITE * Math.max(0, (10 - floor) / 8);
+}
+
+/** A floor's enemies are the same whoever walks in. Gear decides how much they hurt. */
+export function enemyStats(type: EnemyType, floor: number): { stats: Stats; hp: number; range: number; move: number } {
   const t = ENEMY_TUNING[type];
   const ref = referenceHero(floor);
-  const gap = Math.max(0, heroLvl - floor);
   const def = Math.round(ref.def * t.defShare * 0.5);
   // Raw damage that lands as hitShare of the reference HP after the reference Defense.
-  const dmg = Math.max(1, Math.round(t.hitShare * ref.hp * ((100 + ref.def) / 100) * Math.pow(BELOW_LEVEL_DAMAGE, gap)));
-  const hp = Math.max(4, Math.round(t.hitsToKill * mitigate(ref.dmg, def) * Math.pow(BELOW_LEVEL_HP, gap)));
+  const dmg = Math.max(1, Math.round(rawFor(t.hitShare * ref.hp * earlyBite(floor), ref.def)));
+  const hp = Math.max(4, Math.round(t.hitsToKill * mitigate(ref.dmg, def)));
   const stats: Stats = { ...ZERO_STATS, hit: 0.85, crit: type === 'bellWarden' ? 0.05 : 0.03, def, dmg, dodge: (type === 'needler' ? 10 : 5) + floor };
   return { stats, hp, range: t.range, move: t.move };
 }
@@ -206,8 +221,7 @@ export class Battle {
       u.mp = Math.min(u.maxMp, u.mp + manaBonus);
       this.units.push(u);
     });
-    const lvl = Math.max(...this.party.map((h) => heroLevel(h)));
-    for (const e of layout.enemies) this.units.push(this.makeEnemy(e.type, e.x, e.y, e.id, lvl));
+    for (const e of layout.enemies) this.units.push(this.makeEnemy(e.type, e.x, e.y, e.id));
     this.push({ kind: 'info', text: `${this.party.length > 1 ? 'Your party enters' : 'You enter'} Floor ${floor}.` });
     this.updateAwake();
   }
@@ -260,8 +274,8 @@ export class Battle {
     };
   }
 
-  private makeEnemy(type: EnemyType, x: number, y: number, id: string, heroLvl: number): Unit {
-    const e = enemyStats(type, this.floor, heroLvl);
+  private makeEnemy(type: EnemyType, x: number, y: number, id: string): Unit {
+    const e = enemyStats(type, this.floor);
     return {
       id, kind: 'enemy', name: ENEMY_NAMES[type], enemyType: type, isBoss: type === 'bellWarden', x, y,
       hp: e.hp, maxHp: e.hp, mp: 0, maxMp: 0, stats: e.stats, range: e.range, moveTiles: e.move,
@@ -555,6 +569,7 @@ export class Battle {
   /** Returns true if the attack landed. */
   private strike(att: Unit, target: Unit, raw: number, opts: { label: string; sureHit?: boolean; ignoreDodge?: boolean }): boolean {
     target.awake = true;
+    if (att.kind === 'hero' && target.kind === 'enemy') target.lastHitBy = att.id;
     const dodge = opts.ignoreDodge ? 0 : target.stats.dodge;
     const hitP = hitChance(att.stats.hit * (att.statuses.slow > 0 && att.kind === 'enemy' ? 0.5 : 1), dodge);
     if (!opts.sureHit && !this.rng.chance(hitP)) {
@@ -724,6 +739,25 @@ export class Battle {
     return this.livingHeroes().sort((a, b) => dist(e, a) - dist(e, b) || a.hp - b.hp)[0];
   }
 
+  /**
+   * Who an enemy goes after. Gloops and brutes: whoever is closest. Needlers: the least armored hero
+   * they can reach and shoot this turn. The boss: whoever hit it last.
+   */
+  targetFor(e: Unit): Unit | undefined {
+    const heroes = this.livingHeroes();
+    if (!heroes.length) return undefined;
+    if (e.isBoss && e.lastHitBy) {
+      const h = heroes.find((u) => u.id === e.lastHitBy);
+      if (h) return h;
+    }
+    if (e.enemyType === 'needler') {
+      const reach = e.moveTiles + e.range;
+      const inReach = heroes.filter((h) => dist(e, h) <= reach);
+      if (inReach.length) return inReach.sort((a, b) => a.stats.def - b.stats.def || dist(e, a) - dist(e, b))[0];
+    }
+    return this.nearestHero(e);
+  }
+
   private runEnemyPhase(): void {
     const enemyTurn = this.enemies().some((e) => e.awake);
     if (enemyTurn) this.push({ kind: 'phase', side: 'enemy', text: 'Enemy turn' });
@@ -735,7 +769,7 @@ export class Battle {
         this.push({ kind: 'info', unitId: e.id, text: `${e.name} is stunned and loses its turn.` });
         continue;
       }
-      const target = this.nearestHero(e);
+      const target = this.targetFor(e);
       if (!target) break;
       if (e.isBoss) this.bossTurn(e, target);
       else this.enemyTurn(e, target);

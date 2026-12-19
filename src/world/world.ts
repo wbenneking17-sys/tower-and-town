@@ -1,4 +1,4 @@
-import { autoplayFloor } from '../core/autoplay';
+import { smartTurn } from '../core/autoplay';
 import { Battle, newTrip } from '../core/battle';
 import type { HeroOptions, Trip } from '../core/battle';
 import { CLASSES, canEquip, discard, equip, heroLevel, newHero, totalStats } from '../core/hero';
@@ -591,9 +591,11 @@ export class World {
   npcClimb(p: Person): ClimbReport {
     const hero = p.hero!;
     const lvl = heroLevel(hero);
-    // Cautious heroes stay well below their level when alone.
-    const margin = p.personality.courage >= 0.7 ? 1 : p.personality.courage >= 0.4 ? 2 : 3;
-    const comfort = Math.max(1, lvl - margin);
+    // Alone, heroes judge by their gear, not their level, and the cautious stay further below it.
+    const worn = SLOTS.map((s) => hero.equipment[s]?.floor ?? 0);
+    const gearLevel = Math.floor(worn.reduce((a, b) => a + b, 0) / SLOTS.length);
+    const margin = p.personality.courage >= 0.7 ? 2 : p.personality.courage >= 0.4 ? 3 : 4;
+    const comfort = Math.max(1, Math.min(lvl, gearLevel) - margin);
     const trip = newTrip();
     let carry: { hp: number; mp: number } | undefined;
     let floors = 0;
@@ -601,14 +603,31 @@ export class World {
     let fell = false;
     for (let f = 1; f <= comfort; f++) {
       const b = new Battle(hero, f, this.floorSeed(f + 31), { heroes: [{ carry }], trip });
-      autoplayFloor(b);
+      // Climb turn by turn. A hero alone runs for the start orb when badly hurt; it usually works.
+      const fleeAt = 0.3 + (1 - p.personality.courage) * 0.2;
+      let fled = false;
+      // A floor that drags on past 60 turns: they give up and walk out the start orb.
+      for (let t = 0; t < 60 && b.phase === 'player'; t++) {
+        smartTurn(b);
+        const u = b.heroUnit(0);
+        if (b.phase === 'player' && u.hp > 0 && u.hp < u.maxHp * fleeAt) { fled = true; break; }
+      }
       hours += floorHours(f, lvl);
+      const stalled = !fled && b.phase === 'player';
+      if (fled || stalled) {
+        // Running hurt usually works; walking out of a quiet floor always does. Either way, today's finds fade.
+        if (fled && this.rng.chance(0.05)) { fell = true; break; }
+        for (const it of [...hero.inventory]) if (trip.itemIds.has(it.id)) discard(hero, it.id);
+        for (const slot of SLOTS) { const it = hero.equipment[slot]; if (it && trip.itemIds.has(it.id)) delete hero.equipment[slot]; }
+        floors = 0;
+        break;
+      }
       if (b.phase === 'lost') { fell = true; break; }
       if (b.phase !== 'cleared') break;
       floors = f;
       const u = b.heroUnit(0);
       carry = { hp: u.hp, mp: u.mp };
-      if (u.hp < u.maxHp * (0.25 + (1 - p.personality.courage) * 0.2)) break;
+      if (u.hp < u.maxHp * (0.4 + (1 - p.personality.courage) * 0.2)) break;
     }
     p.age += (hours - OUTSIDE_HOURS) / 24;
     const first = p.name.split(' ')[0];

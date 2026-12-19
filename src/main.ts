@@ -77,7 +77,11 @@ new Phaser.Game({
         hooks: {
           getWorld: () => world,
           onPerson: (id: string) => { selectThing({ kind: 'person', id }); },
-          onBuilding: (id: string) => { selectThing({ kind: 'building', id }); },
+          onBuilding: (id: string) => {
+            if (id === '__fountain') { if (world?.phase === 'town') { overlay = 'gear'; message = 'Select items and deposit them to feed the fountain.'; render(); } return; }
+            if (id === '__tower') return;
+            selectThing({ kind: 'building', id });
+          },
           selected: () => selected,
         },
       });
@@ -954,10 +958,14 @@ function renderBattle(): void {
     ...b.heroUnits().map((u) => {
       const hero = b.heroOf(u);
       const fallen = u.hp <= 0;
-      const row = el('div', { class: `party-row${u.heroIdx === b.active ? ' active' : ''}${fallen ? ' fallen' : ''}` },
+      const row = el('div', { class: `party-row${u.heroIdx === b.active ? ' active' : ''}${fallen ? ' fallen' : u.moved && u.acted ? ' spent' : ''}` },
         el('div', { class: 'row spread small' },
           el('b', {}, `${hero.name.split(' ')[0]} · ${CLASSES[hero.classId].name} ${heroLevel(hero)}`),
-          el('span', { class: 'tiny' }, fallen ? 'fallen' : `${u.moved ? 'moved' : 'can move'} · ${u.acted ? 'acted' : 'can act'}`),
+          fallen
+            ? el('span', { class: 'tiny' }, 'fallen')
+            : u.moved && u.acted
+              ? el('span', { class: 'chip done' }, 'Done')
+              : el('span', { class: 'row' }, el('span', { class: `chip move${u.moved ? ' used' : ''}` }, 'Move'), el('span', { class: `chip act${u.acted ? ' used' : ''}` }, 'Action')),
         ),
         el('div', { class: 'row spread tiny' }, el('span', {}, `HP ${u.hp}/${u.maxHp}`), el('span', {}, `MP ${u.mp}/${u.maxMp}`)),
         bar('hp', u.hp, u.maxHp),
@@ -971,7 +979,7 @@ function renderBattle(): void {
   let status = '';
   if (b.phase === 'cleared') status = `Floor ${b.floor} cleared. Go home with everything, or take the door up. You recover 30% HP and MP on the stairs.`;
   else if (b.bossOrb) status = 'The boss is down. Open the chest, then step on the gold orb to clear the floor.';
-  else status = `Turn ${b.turn}. Commanding ${b.hero.name.split(' ')[0]}${b.heroUnits().length > 1 ? ' (Tab or click to switch)' : ''}.`;
+  else status = `Turn ${b.turn}. Every hero gets one Move and one Action each turn, in either order (attack, then step back is fine). Commanding ${b.hero.name.split(' ')[0]}${b.heroUnits().length > 1 ? ': Tab or click to switch' : ''}. Space ends the turn for everyone.`;
 
   const abil = el('div', { class: 'abilities' },
     ...b.abilities().map((a, i) => {

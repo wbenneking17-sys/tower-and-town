@@ -268,13 +268,22 @@ export class BattleScene extends Phaser.Scene {
       if (u.kind === 'hero') {
         const isActive = u.heroIdx === b.active && b.phase === 'player';
         const done = unit.moved && unit.acted;
-        g.fillStyle(isActive ? 0xe2b45a : 0xb8a070, done && !isActive ? 0.6 : 1).fillCircle(cx, cy, 18);
+        g.fillStyle(isActive ? 0xe2b45a : done ? 0x6a6458 : 0xb8a070, done && !isActive ? 0.5 : 1).fillCircle(cx, cy, 18);
         g.lineStyle(3, isActive ? 0xfff3d0 : 0x6b5a36, 1).strokeCircle(cx, cy, 18);
         if (isActive && b.party.length > 1) g.lineStyle(2, 0xfff3d0, 0.8).strokeCircle(cx, cy, 25);
         if (u.statuses.brace) g.lineStyle(3, 0x4f86d0, 1).strokeCircle(cx, cy, 23);
         const ho = b.heroOf(unit);
         this.label(cx, cy, ho.classId === 'bulwark' ? '⛨' : '✦', '#2a2210', 20);
         if (b.party.length > 1) this.label(cx, cy + 25, ho.name.split(' ')[0], '#e8e2d0', 10);
+        // Move and Action markers: lit while unused, dark once spent.
+        if (b.phase === 'player') {
+          const pip = (px: number, on: boolean, color: number) => {
+            g.fillStyle(on ? color : 0x2a2c33, 1).fillCircle(px, cy - 16, 5);
+            g.lineStyle(1, 0x000000, 0.8).strokeCircle(px, cy - 16, 5);
+          };
+          pip(cx - 21, !unit.moved, 0x6fa8dc);
+          pip(cx + 21, !unit.acted, 0xff9b5a);
+        }
       } else {
         const st = ENEMY_STYLE[u.enemyType ?? 'gloop'];
         const r = u.isBoss ? 23 : 16;

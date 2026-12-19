@@ -1,6 +1,6 @@
 import { it } from 'vitest';
 import { Battle } from '../src/core/battle';
-import { smartTurn } from './bot';
+import { smartTurn } from '../src/core/autoplay';
 import { newHero, equip, addToInventory, totalStats } from '../src/core/hero';
 import type { Hero, HeroClassId } from '../src/core/hero';
 import { generateItem } from '../src/core/items';
@@ -29,17 +29,20 @@ function geared(cls: HeroClassId, level: number, gearFloor: number, seed: number
   return hero;
 }
 
+export const outcomes: Record<string, number> = {};
 function run(b: Battle): { win: boolean; hpLeft: number; turns: number } {
   let t = 0;
   while (b.phase === "player" && t < 300) { t++; smartTurn(b); }
   const h = b.heroUnit();
+  outcomes[b.phase] = (outcomes[b.phase] ?? 0) + 1;
   return { win: b.phase === "cleared", hpLeft: b.phase === "cleared" ? h.hp / h.maxHp : 0, turns: t };
 }
 
 function scenario(name: string, make: (seed: number) => Battle) {
   let wins = 0, hp = 0, turns = 0;
+  for (const k of Object.keys(outcomes)) delete outcomes[k];
   for (let s = 1; s <= N; s++) { const r = run(make(s)); if (r.win) { wins++; hp += r.hpLeft; } turns += r.turns; }
-  log(`${name.padEnd(38)} win ${String(Math.round((wins / N) * 100)).padStart(3)}%  hp left ${String(Math.round((hp / Math.max(1, wins)) * 100)).padStart(3)}%  turns ${(turns / N).toFixed(0)}`);
+  log(`${name.padEnd(38)} win ${String(Math.round((wins / N) * 100)).padStart(3)}%  hp left ${String(Math.round((hp / Math.max(1, wins)) * 100)).padStart(3)}%  turns ${(turns / N).toFixed(0)}  ${JSON.stringify(outcomes)}`);
 }
 
 it('balance', () => {
@@ -57,7 +60,7 @@ it('balance', () => {
         let carry: { hp: number; mp: number } | undefined;
         let ok = true;
         for (let f = 1; f <= L + 1 && ok; f++) {
-          const b = new Battle(hero, f, seed * 977 + f, { carry });
+          const b = new Battle(hero, f, seed * 977 + f, { heroes: [{ carry }] });
           const r = run(b);
           if (!r.win) { ok = false; break; }
           const h = b.heroUnit();

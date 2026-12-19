@@ -73,6 +73,12 @@ export function smartHeroAct(b: Battle): void {
       if (best && dist(best, target) < dist(h, target)) b.heroMove(best.x, best.y);
     }
     if (b.phase === 'player') doAttack();
+  } else if (cls === 'bulwark' || awake.every((e) => e.range > 1)) {
+    // Nothing in reach: close in on the nearest awake foe (a shooter won't come to you).
+    const target = awake.sort((a, c) => dist(h, a) - dist(h, c))[0];
+    const best = opts.sort((a, c) => dist(a, target) - dist(c, target) || safeScore(c) - safeScore(a))[0];
+    if (best && dist(best, target) < dist(h, target)) b.heroMove(best.x, best.y);
+    if (b.phase === 'player') doAttack() || tryHeal();
   } else {
     if (danger.has(key(h)) || cls === 'lumen') {
       const best = [{ x: h.x, y: h.y }, ...opts].sort((a, c) => safeScore(c) - safeScore(a))[0];

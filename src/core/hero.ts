@@ -55,7 +55,7 @@ export const CLASSES: Record<HeroClassId, HeroClassDef> = {
       { id: 'dazzle', name: 'Dazzle', path: 'Radiance', target: 'enemy', range: 5, mana: 6, cooldown: 3,
         description: 'Target moves 2 fewer tiles and has half Hit Chance for 2 turns.' },
       { id: 'mend', name: 'Mend', path: 'Mending', target: 'self', range: 0, mana: 10, cooldown: 3,
-        description: 'Heal yourself for weapon damage + Magic Power.' },
+        description: 'Heal the most hurt ally within 3 tiles (you included) for weapon damage + Magic Power.' },
       { id: 'flare', name: 'Flare', path: 'Mending', target: 'tile', range: 5, mana: 15, cooldown: 0, oncePerFloor: true,
         description: 'Burst of light on a tile and its neighbors for 1.2x (weapon damage + Magic Power). Once per floor.' },
     ],

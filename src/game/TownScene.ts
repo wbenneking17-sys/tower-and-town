@@ -14,23 +14,29 @@ export interface TownHooks {
 
 interface Rect { x: number; y: number; w: number; h: number }
 
-/** Where each building stands on the town map, in tiles. */
+/**
+ * Where each building stands on the town map, in tiles. The tower stands in the middle, the most
+ * protected spot, with the fountain at its base. The palisade rings the town; the river, the weirs
+ * and the flax field lie outside it to the west.
+ */
 const FIXED: Record<string, Rect> = {
-  inn: { x: 3, y: 1, w: 2, h: 2 },
-  eelWeirs: { x: 1, y: 2, w: 1, h: 4 },
-  flaxField: { x: 9, y: 0, w: 4, h: 2 },
-  palisade: { x: 13, y: 2, w: 1, h: 6 },
-  houses: { x: 3, y: 6, w: 3, h: 2 },
-  townHall: { x: 6, y: 1, w: 2, h: 1 },
-  well: { x: 9, y: 4, w: 1, h: 1 },
-  market: { x: 6, y: 6, w: 3, h: 2 },
+  inn: { x: 4, y: 1, w: 2, h: 2 },
+  townHall: { x: 10, y: 1, w: 2, h: 1 },
+  well: { x: 10, y: 3, w: 1, h: 1 },
+  houses: { x: 4, y: 6, w: 3, h: 2 },
+  market: { x: 10, y: 6, w: 2, h: 2 },
+  palisade: { x: 7, y: 8, w: 2, h: 1 },
+  flaxField: { x: 1.3, y: 0, w: 1.35, h: 4.6 },
+  eelWeirs: { x: 0, y: 5, w: 1.3, h: 4 },
 };
 const FREE: Rect[] = [
-  { x: 10, y: 3, w: 2, h: 1 }, { x: 10, y: 6, w: 2, h: 1 }, { x: 3, y: 4, w: 2, h: 1 }, { x: 9, y: 8, w: 3, h: 1 },
-  { x: 0, y: 7, w: 2, h: 2 }, { x: 11, y: 5, w: 2, h: 1 }, { x: 6, y: 8, w: 2, h: 1 }, { x: 3, y: 8, w: 2, h: 1 },
-  { x: 12, y: 0, w: 1, h: 2 }, { x: 0, y: 0, w: 2, h: 2 },
+  { x: 12, y: 1, w: 1, h: 2 }, { x: 4, y: 3, w: 2, h: 1 }, { x: 10, y: 5, w: 2, h: 1 }, { x: 4, y: 5, w: 2, h: 1 },
+  { x: 12, y: 6, w: 1, h: 2 }, { x: 3, y: 6, w: 1, h: 2 }, { x: 3, y: 1, w: 1, h: 2 }, { x: 12, y: 3, w: 1, h: 1 },
 ];
-const FOUNTAIN = { x: 7, y: 4 };
+/** Tile coordinates of the fountain's center, minus half a tile (it is drawn at x*TILE + TILE/2). */
+const FOUNTAIN = { x: 7.5, y: 4.1 };
+/** The palisade ring, in pixels. */
+const WALL = { x: 2.75 * TILE, y: 0.3 * TILE, w: 11 * TILE - 6, h: 8.45 * TILE };
 
 const COLORS: Record<string, number> = {
   inn: 0x9c6b3c, eelWeirs: 0x4a7a6a, flaxField: 0x5b7fc0, palisade: 0x6b5236, houses: 0x7a6a58, townHall: 0x8a7a9a,
@@ -108,12 +114,25 @@ export class TownScene extends Phaser.Scene {
     // ground and river
     g.fillStyle(night ? 0x1b2a22 : 0x2f4a36, 1).fillRect(0, 0, VIEW_W, VIEW_H);
     for (let i = 0; i < 40; i++) g.fillStyle(0x3a5a40, 0.25).fillCircle((i * 97) % VIEW_W, (i * 61) % VIEW_H, 10);
-    g.fillStyle(night ? 0x1c3448 : 0x2f5d7c, 1).fillRect(0, 0, TILE * 1.4, VIEW_H);
-    g.fillStyle(0x9fc3d8, 0.2).fillRect(TILE * 1.4 - 4, 0, 4, VIEW_H);
-    // gravel paths from level 2, cobbles from level 4
+    g.fillStyle(night ? 0x1c3448 : 0x2f5d7c, 1).fillRect(0, 0, TILE * 1.2, VIEW_H);
+    g.fillStyle(0x9fc3d8, 0.2).fillRect(TILE * 1.2 - 4, 0, 4, VIEW_H);
+    // the walled town is a little brighter: trodden ground inside the palisade
+    g.fillStyle(night ? 0x22301f : 0x3a5236, 1).fillRect(WALL.x, WALL.y, WALL.w, WALL.h);
+    // gravel paths from level 2, cobbles from level 4; they all lead to the fountain
     const pathColor = w.town.level >= 4 ? 0x8a8478 : w.town.level >= 2 ? 0x6e6a5e : 0x4e5a3e;
-    g.fillStyle(pathColor, 1).fillRect(TILE * 1.4, FOUNTAIN.y * TILE + 18, VIEW_W, 20);
-    g.fillRect(FOUNTAIN.x * TILE + 18, 0, 20, VIEW_H);
+    const fy0 = FOUNTAIN.y * TILE + TILE / 2;
+    const fx0 = FOUNTAIN.x * TILE + TILE / 2;
+    g.fillStyle(pathColor, 1).fillRect(WALL.x, fy0 - 10, WALL.w, 20);
+    g.fillRect(fx0 - 10, fy0, 20, VIEW_H - fy0);
+    g.fillRect(TILE * 1.2, fy0 - 10, WALL.x - TILE * 1.2, 20);
+    // the palisade ring (timber, then stone at level 5), with gaps that close as the town grows
+    const stone = w.town.level >= 5;
+    const gaps = Math.max(0, 4 - Math.max(0, w.town.level - 1));
+    g.lineStyle(7, stone ? 0x8a8a8a : 0x6b5236, 1).strokeRect(WALL.x, WALL.y, WALL.w, WALL.h);
+    const gapAt = [[WALL.x + WALL.w * 0.25, WALL.y], [WALL.x + WALL.w * 0.75, WALL.y], [WALL.x + WALL.w, WALL.y + WALL.h * 0.3], [WALL.x + WALL.w, WALL.y + WALL.h * 0.75]];
+    for (let i = 0; i < gaps; i++) g.fillStyle(night ? 0x1b2a22 : 0x2f4a36, 1).fillRect(gapAt[i][0] - 10, gapAt[i][1] - 10, 20, 20);
+    // the west gate where the river path comes in
+    g.fillStyle(pathColor, 1).fillRect(WALL.x - 5, fy0 - 10, 10, 20);
 
     // buildings
     const sel = this.hooks.selected();
@@ -123,10 +142,9 @@ export class TownScene extends Phaser.Scene {
       const px = r.x * TILE + 4, py = r.y * TILE + 4, pw = r.w * TILE - 8, ph = r.h * TILE - 8;
       const col = COLORS[b.defId] ?? 0x7d6a8a;
       if (b.defId === 'palisade') {
-        const stone = w.town.level >= 5;
-        g.fillStyle(stone ? 0x8a8a8a : 0x6b5236, 1);
-        const gaps = Math.max(0, 4 - Math.max(0, w.town.level - 2));
-        for (let i = 0; i < 12; i++) if (!(i % 3 === 1 && i / 3 < gaps)) g.fillRect(px + 12, py + i * (ph / 12), 14, ph / 12 - 2);
+        // the gatehouse and training yard at the south gate
+        g.fillStyle(w.town.level >= 5 ? 0x8a8a8a : 0x6b5236, 1).fillRect(px, py, pw, ph);
+        g.fillStyle(0x2a2210, 1).fillRect(px + pw / 2 - 10, py + 6, 20, ph - 6);
       } else if (b.defId === 'flaxField') {
         g.fillStyle(0x3d5a2e, 1).fillRect(px, py, pw, ph);
         for (let i = 0; i < 26; i++) g.fillStyle(0x7fa0e0, 0.9).fillCircle(px + 8 + ((i * 37) % (pw - 16)), py + 8 + ((i * 23) % (ph - 16)), 3);
@@ -139,7 +157,7 @@ export class TownScene extends Phaser.Scene {
         }
       } else if (b.defId === 'eelWeirs') {
         g.lineStyle(3, 0x8a7a5a, 1);
-        for (let i = 0; i < 4; i++) g.lineBetween(px - 20, py + 20 + i * 50, px + pw + 6, py + 40 + i * 50);
+        for (let i = 0; i < 4; i++) g.lineBetween(px - 4, py + 14 + i * 50, px + pw, py + 34 + i * 50);
       } else {
         g.fillStyle(col, 1).fillRoundedRect(px, py, pw, ph, 6);
         g.lineStyle(2, 0x000000, 0.25).strokeRoundedRect(px, py, pw, ph, 6);
@@ -151,16 +169,21 @@ export class TownScene extends Phaser.Scene {
       this.hits.push({ r: { x: px, y: py, w: pw, h: ph }, kind: 'building', id: b.defId, label: `${buildingDef(b.defId).name}, level ${b.level} (${fanciness(b)})` });
     }
 
-    // fountain
-    const fx = FOUNTAIN.x * TILE + TILE / 2, fy = FOUNTAIN.y * TILE + TILE / 2;
-    g.fillStyle(0x8a8a90, 1).fillCircle(fx, fy, 30);
-    g.fillStyle(0x6fa8dc, 1).fillCircle(fx, fy, 22);
-    g.fillStyle(0xbfe0ff, 0.7).fillCircle(fx, fy, 7 + Math.min(10, w.town.reserve / 150));
-    this.label(fx, fy + 38, 'Fountain', '#e2e8f0', 11, true);
-    // the tower, beyond the fountain
-    g.fillStyle(0x2a2633, 1).fillRect(VIEW_W - TILE * 0.9, 0, TILE * 0.9, TILE * 1.6);
-    g.fillStyle(0xe2b45a, 0.6).fillRect(VIEW_W - TILE * 0.55, TILE * 0.3, 8, 12);
-    this.label(VIEW_W - TILE * 0.45, TILE * 1.75, 'Tower', '#cfc8e0', 11, true);
+    // the tower, in the middle of town, and the fountain at its base
+    const tx = FOUNTAIN.x * TILE + TILE / 2;
+    g.fillStyle(0x000000, 0.3).fillRect(tx - 26, TILE * 0.7, 60, TILE * 3.3);
+    g.fillStyle(0x2a2633, 1).fillRect(tx - 30, TILE * 0.5, 60, TILE * 3.4);
+    g.fillStyle(0x3a3546, 1).fillRect(tx - 30, TILE * 0.5, 60, 10);
+    for (let i = 0; i < 4; i++) g.fillStyle(0xe2b45a, 0.55).fillRect(tx - 4, TILE * 0.9 + i * 38, 8, 12);
+    g.fillStyle(0x15121c, 1).fillRect(tx - 12, TILE * 3.4, 24, TILE * 0.5);
+    this.label(tx, TILE * 0.35, 'The tower', '#cfc8e0', 11, true);
+    this.hits.push({ r: { x: tx - 30, y: TILE * 0.5, w: 60, h: TILE * 3.4 }, kind: 'building', id: '__tower', label: 'The tower. Every climb starts at floor 1.' });
+    const fx = tx, fy = FOUNTAIN.y * TILE + TILE / 2;
+    g.fillStyle(0x8a8a90, 1).fillCircle(fx, fy, 26);
+    g.fillStyle(0x6fa8dc, 1).fillCircle(fx, fy, 19);
+    g.fillStyle(0xbfe0ff, 0.7).fillCircle(fx, fy, 6 + Math.min(9, w.town.reserve / 150));
+    this.label(fx + 54, fy - 18, 'Fountain', '#e2e8f0', 11, true);
+    this.hits.push({ r: { x: fx - 26, y: fy - 26, w: 52, h: 52 }, kind: 'building', id: '__fountain', label: `The fountain: ${w.town.reserve} Value` });
 
     // people
     const groups = new Map<string, Person[]>();
@@ -171,7 +194,7 @@ export class TownScene extends Phaser.Scene {
       groups.set(at, [...(groups.get(at) ?? []), p]);
     }
     for (const [at, ps] of groups) {
-      const base = at === 'fountain' ? { x: fx - 40, y: fy - 44 } : (() => { const r = rects.get(at); return r ? { x: r.x * TILE + 14, y: r.y * TILE + 16 } : { x: fx, y: fy }; })();
+      const base = at === 'fountain' ? { x: fx + 36, y: fy + 4 } : (() => { const r = rects.get(at); return r ? { x: r.x * TILE + 14, y: r.y * TILE + 16 } : { x: fx, y: fy }; })();
       ps.forEach((p, i) => {
         const cx = base.x + (i % 4) * 26;
         const cy = base.y + Math.floor(i / 4) * 26;

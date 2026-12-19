@@ -110,3 +110,10 @@ button.warn-btn { border-color: #ff9b7a; color: #ff9b7a; }
 .journal { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 select { background: #111318; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; font: inherit; font-size: 12px; max-width: 200px; }
 #side { max-height: calc(100vh - 32px); overflow-y: auto; }
+.chip { font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 8px; letter-spacing: 0.3px; }
+.chip.move { background: #6fa8dc; color: #0d1a26; }
+.chip.act { background: #ff9b5a; color: #2a1608; }
+.chip.used { background: #2a2c33; color: #5c5f68; text-decoration: line-through; }
+.chip.done { background: #2a2c33; color: var(--muted); }
+.party-row .row { gap: 4px; }
+.party-row.spent { opacity: 0.6; }
