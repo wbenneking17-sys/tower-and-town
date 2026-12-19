@@ -1,5 +1,6 @@
 import { CLASSES, addToInventory, basicAttackRange, equip, heroLevel, moveTiles, totalStats } from './hero';
 import type { AbilityDef, Hero, InvResult } from './hero';
+import { INVENTORY_SLOTS } from './types';
 import { generateItem } from './items';
 import { Rng } from './rng';
 import type { Item, Stats } from './types';
@@ -16,6 +17,12 @@ export interface Statuses {
 export interface Unit {
   id: string;
   kind: 'hero' | 'enemy';
+  /** For heroes: their index in the party. */
+  heroIdx?: number;
+  moved: boolean;
+  acted: boolean;
+  cooldowns: Record<string, number>;
+  usedThisFloor: string[];
   name: string;
   enemyType?: EnemyType;
   isBoss: boolean;
@@ -45,7 +52,29 @@ export interface Chest {
   opened: boolean;
 }
 
-export type Phase = 'player' | 'lost' | 'left';
+/**
+ * player: your party's turn. cleared: someone reached the boss orb (leave or take the door up).
+ * left: the party walked out through the start orb. lost: every hero fell.
+ */
+export type Phase = 'player' | 'cleared' | 'left' | 'lost';
+
+/** Items a fallen hero dropped, waiting on the floor. */
+export interface Pile {
+  x: number;
+  y: number;
+  items: Item[];
+  coins: number;
+}
+
+/** State shared by every floor of one day's climb. */
+export interface Trip {
+  /** Ids of every item picked up in the tower today. All are lost if the party leaves early. */
+  itemIds: Set<string>;
+}
+
+export function newTrip(): Trip {
+  return { itemIds: new Set() };
+}
 
 export interface BattleEvent {
   kind: 'attack' | 'miss' | 'heal' | 'move' | 'death' | 'info' | 'loot' | 'telegraph' | 'phase';
@@ -67,10 +96,17 @@ const ENEMY_NAMES: Record<EnemyType, string> = {
   bellWarden: 'Bell Warden',
 };
 
-export interface BattleOptions {
-  /** HP and MP carried over from the floor below, when climbing without going home. */
+export interface HeroOptions {
+  /** HP and MP carried over from the floor below, when climbing on. */
   carry?: { hp: number; mp: number };
+  /** Stat bonus that lasts until you exit the tower (the Rest Bonus meal, shrine blessings). */
   bonus?: Partial<Stats>;
+}
+
+export interface BattleOptions {
+  /** Per party member, in party order. */
+  heroes?: HeroOptions[];
+  trip?: Trip;
 }
 
 /** Share of max HP and MP you recover on the stairs between floors when you keep climbing. */
@@ -101,10 +137,10 @@ export function referenceHero(floor: number): { hp: number; def: number; dmg: nu
 
 /** Tuning knobs, per enemy type: share of the reference hero's HP per hit, and hits to kill it. */
 export const ENEMY_TUNING: Record<EnemyType, { hitShare: number; hitsToKill: number; range: number; move: number; defShare: number }> = {
-  gloop: { hitShare: 0.07, hitsToKill: 3, range: 1, move: 4, defShare: 0.2 },
-  needler: { hitShare: 0.04, hitsToKill: 2, range: 4, move: 3, defShare: 0.1 },
-  brute: { hitShare: 0.08, hitsToKill: 5, range: 1, move: 3, defShare: 0.5 },
-  bellWarden: { hitShare: 0.09, hitsToKill: 10, range: 1, move: 3, defShare: 0.4 },
+  gloop: { hitShare: 0.085, hitsToKill: 3, range: 1, move: 4, defShare: 0.2 },
+  needler: { hitShare: 0.055, hitsToKill: 2, range: 4, move: 3, defShare: 0.1 },
+  brute: { hitShare: 0.095, hitsToKill: 5, range: 1, move: 3, defShare: 0.5 },
+  bellWarden: { hitShare: 0.1, hitsToKill: 10, range: 1, move: 3, defShare: 0.4 },
 };
 
 /** How much weaker a floor's enemies are for each level the hero is above it. */
@@ -125,74 +161,134 @@ export function enemyStats(type: EnemyType, floor: number, heroLvl = floor): { s
 
 export class Battle {
   readonly floor: number;
-  readonly hero: Hero;
+  readonly party: Hero[];
   readonly rng: Rng;
+  readonly trip: Trip;
+  readonly heroOpts: HeroOptions[];
   walls: boolean[];
   units: Unit[];
   phase: Phase = 'player';
   turn = 1;
-  heroMoved = false;
-  heroActed = false;
-  cooldowns: Record<string, number> = {};
-  usedThisFloor: string[] = [];
+  /** Index (in the party) of the hero you are giving orders to. */
+  active = 0;
   /** Tiles the boss will strike on its next turn. */
   telegraph: Point[] = [];
   chest: Chest | null = null;
+  startOrb: Point;
+  /** Appears where the boss fell. Stepping on it clears the floor. */
+  bossOrb: Point | null = null;
+  piles: Pile[] = [];
   log: BattleEvent[] = [];
   bossDefeated = false;
+  /** Heroes who fell on this floor, in order. */
+  fallen: Hero[] = [];
 
-  /** Stat bonus that lasts until you exit the tower (the Rest Bonus meal). */
-  readonly bonus: Partial<Stats>;
-
-  constructor(hero: Hero, floor: number, seed: number, opts: BattleOptions = {}) {
-    this.hero = hero;
+  constructor(party: Hero | Hero[], floor: number, seed: number, opts: BattleOptions = {}) {
+    this.party = Array.isArray(party) ? party : [party];
+    if (this.party.length < 1 || this.party.length > 4) throw new Error('A party is 1 to 4 heroes.');
     this.floor = floor;
     this.rng = new Rng(seed);
-    this.bonus = opts.bonus ?? {};
+    this.trip = opts.trip ?? newTrip();
+    this.heroOpts = this.party.map((_, i) => opts.heroes?.[i] ?? {});
     const layout = generateLayout(floor, this.rng);
     this.walls = layout.walls;
-    this.units = [this.makeHeroUnit(layout.start)];
-    if (opts.carry) {
-      const hu = this.units[0];
-      hu.hp = Math.max(1, Math.min(hu.maxHp, Math.round(opts.carry.hp + hu.maxHp * LANDING_REST)));
-      hu.mp = Math.max(0, Math.min(hu.maxMp, Math.round(opts.carry.mp + hu.maxMp * LANDING_REST)));
-    }
-    for (const e of layout.enemies) this.units.push(this.makeEnemy(e.type, e.x, e.y, e.id));
-    const manaBonus = this.heroItemEffects().reduce((n, e) => (e.kind === 'manaOnFloorEntrance' ? n + e.amount : n), 0);
-    const h = this.heroUnit();
-    h.mp = Math.min(h.maxMp, h.mp + manaBonus);
-    this.push({ kind: 'info', text: `You enter Floor ${floor}.` });
+    this.startOrb = layout.start;
+    this.units = [];
+    const spots = this.spawnSpots(layout.start, this.party.length);
+    this.party.forEach((hero, i) => {
+      const u = this.makeHeroUnit(hero, i, spots[i]);
+      const carry = this.heroOpts[i].carry;
+      if (carry) {
+        u.hp = Math.max(1, Math.min(u.maxHp, Math.round(carry.hp + u.maxHp * LANDING_REST)));
+        u.mp = Math.max(0, Math.min(u.maxMp, Math.round(carry.mp + u.maxMp * LANDING_REST)));
+      }
+      const manaBonus = itemEffects(hero).reduce((n, e) => (e.kind === 'manaOnFloorEntrance' ? n + e.amount : n), 0);
+      u.mp = Math.min(u.maxMp, u.mp + manaBonus);
+      this.units.push(u);
+    });
+    const lvl = Math.max(...this.party.map((h) => heroLevel(h)));
+    for (const e of layout.enemies) this.units.push(this.makeEnemy(e.type, e.x, e.y, e.id, lvl));
+    this.push({ kind: 'info', text: `${this.party.length > 1 ? 'Your party enters' : 'You enter'} Floor ${floor}.` });
     this.updateAwake();
+  }
+
+  /** Back-compat for single-hero code: the hero you are commanding. */
+  get hero(): Hero {
+    return this.party[this.active];
+  }
+
+  get heroMoved(): boolean {
+    return this.heroUnit().moved;
+  }
+
+  get heroActed(): boolean {
+    return this.heroUnit().acted;
   }
 
   // ---------- setup ----------
 
-  private makeHeroUnit(p: Point): Unit {
-    const stats = totalStats(this.hero);
-    for (const [k, v] of Object.entries(this.bonus)) stats[k as keyof Stats] += v ?? 0;
+  private spawnSpots(start: Point, n: number): Point[] {
+    const out: Point[] = [start];
+    const cands: Point[] = [];
+    for (let r = 1; r <= 3 && cands.length < 8; r++) {
+      for (let dy = -r; dy <= r; dy++) {
+        for (let dx = 0; dx <= r; dx++) {
+          if (Math.abs(dx) + Math.abs(dy) !== r) continue;
+          const p = { x: start.x + dx, y: start.y + dy };
+          if (!this.isWall(p.x, p.y)) cands.push(p);
+        }
+      }
+    }
+    for (const c of cands) if (out.length < n && !out.some((o) => o.x === c.x && o.y === c.y)) out.push(c);
+    return out;
+  }
+
+  private heroStats(hero: Hero, idx: number): Stats {
+    const stats = totalStats(hero);
+    for (const [k, v] of Object.entries(this.heroOpts[idx]?.bonus ?? {})) stats[k as keyof Stats] += v ?? 0;
+    return stats;
+  }
+
+  private makeHeroUnit(hero: Hero, idx: number, p: Point): Unit {
+    const stats = this.heroStats(hero, idx);
     return {
-      id: 'hero', kind: 'hero', name: this.hero.name, isBoss: false, x: p.x, y: p.y,
+      id: `hero${idx}`, kind: 'hero', heroIdx: idx, name: hero.name, isBoss: false, x: p.x, y: p.y,
       hp: stats.hp, maxHp: stats.hp, mp: stats.mp, maxMp: stats.mp, stats,
-      range: basicAttackRange(this.hero), moveTiles: moveTiles(stats), awake: true,
+      range: basicAttackRange(hero), moveTiles: moveTiles(stats, hero.classId), awake: true,
       statuses: { stun: 0, slow: 0, brace: false }, bossTurns: 0,
+      moved: false, acted: false, cooldowns: {}, usedThisFloor: [],
     };
   }
 
-  private makeEnemy(type: EnemyType, x: number, y: number, id: string): Unit {
-    const e = enemyStats(type, this.floor, heroLevel(this.hero));
+  private makeEnemy(type: EnemyType, x: number, y: number, id: string, heroLvl: number): Unit {
+    const e = enemyStats(type, this.floor, heroLvl);
     return {
       id, kind: 'enemy', name: ENEMY_NAMES[type], enemyType: type, isBoss: type === 'bellWarden', x, y,
       hp: e.hp, maxHp: e.hp, mp: 0, maxMp: 0, stats: e.stats, range: e.range, moveTiles: e.move,
       awake: false, statuses: { stun: 0, slow: 0, brace: false }, bossTurns: 0,
+      moved: false, acted: false, cooldowns: {}, usedThisFloor: [],
     };
   }
 
   // ---------- queries ----------
 
-  heroUnit(): Unit {
-    const h = this.units.find((u) => u.kind === 'hero');
+  heroUnits(): Unit[] {
+    return this.units.filter((u) => u.kind === 'hero');
+  }
+
+  livingHeroes(): Unit[] {
+    return this.heroUnits().filter((u) => u.hp > 0);
+  }
+
+  /** The hero you are commanding (or the given party member). */
+  heroUnit(idx = this.active): Unit {
+    const h = this.units.find((u) => u.kind === 'hero' && u.heroIdx === idx);
     if (!h) throw new Error('hero missing');
     return h;
+  }
+
+  heroOf(u: Unit): Hero {
+    return this.party[u.heroIdx ?? 0];
   }
 
   enemies(): Unit[] {
@@ -211,8 +307,15 @@ export class Battle {
     return this.enemies().some((e) => e.awake);
   }
 
+  /** The commanded hero stands on the start orb: the party may walk out, losing today's finds. */
+  onStartOrb(): boolean {
+    const h = this.heroUnit();
+    return this.phase === 'player' && h.hp > 0 && h.x === this.startOrb.x && h.y === this.startOrb.y;
+  }
+
+  /** Kept for older callers: leaving early is only possible from the start orb. */
   canLeave(): boolean {
-    return this.phase === 'player' && !this.inCombat();
+    return this.onStartOrb();
   }
 
   abilities(): AbilityDef[] {
@@ -222,14 +325,15 @@ export class Battle {
   abilityStatus(a: AbilityDef): { usable: boolean; reason?: string } {
     const h = this.heroUnit();
     if (this.phase !== 'player') return { usable: false, reason: 'Not your turn.' };
-    if (this.heroActed) return { usable: false, reason: 'You already acted this turn.' };
-    if (a.oncePerFloor && this.usedThisFloor.includes(a.id)) return { usable: false, reason: 'Already used on this floor.' };
-    if ((this.cooldowns[a.id] ?? 0) > 0) return { usable: false, reason: `Ready in ${this.cooldowns[a.id]} turn(s).` };
+    if (h.hp <= 0) return { usable: false, reason: 'Fallen.' };
+    if (h.acted) return { usable: false, reason: 'Already acted this turn.' };
+    if (a.oncePerFloor && h.usedThisFloor.includes(a.id)) return { usable: false, reason: 'Already used on this floor.' };
+    if ((h.cooldowns[a.id] ?? 0) > 0) return { usable: false, reason: `Ready in ${h.cooldowns[a.id]} turn(s).` };
     if (h.mp < a.mana) return { usable: false, reason: 'Not enough mana.' };
     return { usable: true };
   }
 
-  /** Tiles the hero can walk to this turn. */
+  /** Tiles a unit can walk to this turn. */
   reachable(unit: Unit = this.heroUnit()): Map<string, number> {
     const maxSteps = Math.max(0, unit.moveTiles - (unit.statuses.slow > 0 ? 2 : 0));
     const out = new Map<string, number>();
@@ -253,30 +357,56 @@ export class Battle {
     return out;
   }
 
+  // ---------- party control ----------
+
+  /** Give orders to another living party member. */
+  selectHero(idx: number): boolean {
+    if (this.phase !== 'player') return false;
+    const u = this.heroUnits().find((h) => h.heroIdx === idx);
+    if (!u || u.hp <= 0) return false;
+    this.active = idx;
+    return true;
+  }
+
+  /** Moves command to the next living hero who still has something to do this turn. */
+  private advanceActive(): void {
+    const order = this.livingHeroes().map((u) => u.heroIdx!);
+    if (!order.length) return;
+    const start = order.indexOf(this.active);
+    for (let k = 1; k <= order.length; k++) {
+      const idx = order[(start + k + order.length) % order.length];
+      const u = this.heroUnit(idx);
+      if (!(u.moved && u.acted)) {
+        this.active = idx;
+        return;
+      }
+    }
+  }
+
   // ---------- player actions ----------
 
   heroMove(x: number, y: number): boolean {
-    if (this.phase !== 'player' || this.heroMoved) return false;
     const h = this.heroUnit();
+    if (this.phase !== 'player' || h.moved || h.hp <= 0) return false;
     if (h.statuses.stun > 0) return false;
     if (!this.reachable(h).has(`${x},${y}`)) return false;
     const from = { x: h.x, y: h.y };
     h.x = x;
     h.y = y;
-    this.heroMoved = true;
+    h.moved = true;
     this.push({ kind: 'move', unitId: h.id, from, to: { x, y }, text: '' });
     this.updateAwake();
-    this.tryOpenChest();
-    this.autoEnd();
+    this.tryPickups(h);
+    this.afterStep();
     return true;
   }
 
   heroAttack(targetId: string): boolean {
-    if (this.phase !== 'player' || this.heroActed) return false;
     const h = this.heroUnit();
+    if (this.phase !== 'player' || h.acted || h.hp <= 0) return false;
     const t = this.units.find((u) => u.id === targetId && u.hp > 0 && u.kind === 'enemy');
     if (!t || dist(h, t) > h.range) return false;
-    this.heroActed = true;
+    h.acted = true;
     this.strike(h, t, h.stats.dmg, { label: 'attacks' });
     this.afterHeroAction();
     return true;
@@ -296,9 +426,9 @@ export class Battle {
       if (!target || dist(h, target) > a.range || this.isWall(target.x, target.y)) return false;
     }
     h.mp -= a.mana;
-    if (a.cooldown > 0) this.cooldowns[a.id] = a.cooldown + 1;
-    if (a.oncePerFloor) this.usedThisFloor.push(a.id);
-    this.heroActed = true;
+    if (a.cooldown > 0) h.cooldowns[a.id] = a.cooldown + 1;
+    if (a.oncePerFloor) h.usedThisFloor.push(a.id);
+    h.acted = true;
 
     const wd = h.stats.dmg;
     const mag = h.stats.magic;
@@ -313,7 +443,7 @@ export class Battle {
       }
       case 'brace':
         h.statuses.brace = true;
-        this.push({ kind: 'info', unitId: h.id, text: 'You brace for impact.' });
+        this.push({ kind: 'info', unitId: h.id, text: `${h.name} braces for impact.` });
         break;
       case 'cleave': {
         const adj = this.enemies().filter((e) => dist(h, e) === 1);
@@ -332,9 +462,12 @@ export class Battle {
         enemy!.awake = true;
         this.push({ kind: 'info', targetId: enemy!.id, text: `${enemy!.name} is dazzled.` });
         break;
-      case 'mend':
-        this.heal(h, wd + mag, 'Mend');
+      case 'mend': {
+        // Mend heals the most hurt ally within 3 tiles (yourself included).
+        const ally = this.livingHeroes().filter((u) => dist(u, h) <= 3).sort((p, q) => p.hp / p.maxHp - q.hp / q.maxHp)[0] ?? h;
+        this.heal(ally, wd + mag, 'Mend');
         break;
+      }
       case 'flare': {
         const hits = this.enemies().filter((e) => dist(e, target!) <= 1);
         if (hits.length === 0) this.push({ kind: 'info', text: 'Flare lights up empty floor.' });
@@ -346,11 +479,13 @@ export class Battle {
     return true;
   }
 
-  /** Gear can be swapped mid-climb. While enemies hunt you it takes your action; otherwise it's free. */
+  /** Gear can be swapped mid-climb. While enemies hunt you it takes the hero's action; otherwise it's free. */
   equipStatus(): { usable: boolean; costsAction: boolean; reason?: string } {
-    if (this.phase !== 'player') return { usable: false, costsAction: false, reason: 'Not your turn.' };
-    const costsAction = this.inCombat();
-    if (costsAction && this.heroActed) return { usable: false, costsAction, reason: 'You already acted this turn.' };
+    const h = this.heroUnit();
+    if (this.phase !== 'player' && this.phase !== 'cleared') return { usable: false, costsAction: false, reason: 'Not now.' };
+    if (h.hp <= 0) return { usable: false, costsAction: false, reason: 'Fallen.' };
+    const costsAction = this.phase === 'player' && this.inCombat();
+    if (costsAction && h.acted) return { usable: false, costsAction, reason: 'Already acted this turn.' };
     return { usable: true, costsAction };
   }
 
@@ -360,20 +495,20 @@ export class Battle {
     const item = this.hero.inventory.find((i) => i.id === itemId);
     const res = equip(this.hero, itemId);
     if (!res.ok) return res;
-    this.refreshHeroStats();
-    this.push({ kind: 'info', unitId: 'hero', text: `You equip ${item?.name ?? 'an item'}.` });
+    this.refreshHeroStats(this.active);
+    this.push({ kind: 'info', unitId: this.heroUnit().id, text: `${this.hero.name} equips ${item?.name ?? 'an item'}.` });
     if (st.costsAction) {
-      this.heroActed = true;
+      this.heroUnit().acted = true;
       this.afterHeroAction();
     }
     return res;
   }
 
-  /** Recomputes the hero's stats after a gear change. Gaining max HP or MP adds it; losing it caps you. */
-  private refreshHeroStats(): void {
-    const h = this.heroUnit();
-    const stats = totalStats(this.hero);
-    for (const [k, v] of Object.entries(this.bonus)) stats[k as keyof Stats] += v ?? 0;
+  /** Recomputes a hero's stats after a gear change. Gaining max HP or MP adds it; losing it caps you. */
+  private refreshHeroStats(idx: number): void {
+    const h = this.heroUnit(idx);
+    const hero = this.party[idx];
+    const stats = this.heroStats(hero, idx);
     const dHp = stats.hp - h.maxHp;
     const dMp = stats.mp - h.maxMp;
     h.stats = stats;
@@ -381,28 +516,41 @@ export class Battle {
     h.maxMp = stats.mp;
     h.hp = Math.max(1, Math.min(h.maxHp, h.hp + Math.max(0, dHp)));
     h.mp = Math.max(0, Math.min(h.maxMp, h.mp + Math.max(0, dMp)));
-    h.range = basicAttackRange(this.hero);
-    h.moveTiles = moveTiles(stats);
+    h.range = basicAttackRange(hero);
+    h.moveTiles = moveTiles(stats, hero.classId);
   }
 
+  /** Ends the whole party's turn. */
   endTurn(): void {
     if (this.phase !== 'player') return;
     this.runEnemyPhase();
   }
 
-  /** Leaving keeps your loot, but the floor isn't cleared. Not allowed mid-fight. */
+  /**
+   * Walk out through the start orb. The whole party leaves, and every item picked up in the
+   * tower today is lost, even gear someone put on.
+   */
   leave(): boolean {
-    if (!this.canLeave()) return false;
+    if (!this.onStartOrb()) return false;
+    let lost = 0;
+    for (const hero of this.party) {
+      const before = hero.inventory.length;
+      hero.inventory = hero.inventory.filter((i) => !this.trip.itemIds.has(i.id));
+      lost += before - hero.inventory.length;
+      for (const slot of SLOTS) {
+        const it = hero.equipment[slot];
+        if (it && this.trip.itemIds.has(it.id)) {
+          delete hero.equipment[slot];
+          lost++;
+        }
+      }
+    }
     this.phase = 'left';
-    this.push({ kind: 'info', text: this.bossDefeated ? 'You head for the exit.' : 'You leave the floor early. It will reset next time.' });
+    this.push({ kind: 'info', text: lost ? `You leave through the start orb. ${lost} item${lost === 1 ? '' : 's'} found today fade away.` : 'You leave through the start orb.' });
     return true;
   }
 
   // ---------- resolution ----------
-
-  private heroItemEffects() {
-    return SLOTS.flatMap((s) => this.hero.equipment[s]?.effects ?? []);
-  }
 
   /** Returns true if the attack landed. */
   private strike(att: Unit, target: Unit, raw: number, opts: { label: string; sureHit?: boolean; ignoreDodge?: boolean }): boolean {
@@ -416,7 +564,7 @@ export class Battle {
     const crit = this.rng.chance(att.stats.crit);
     let amount = mitigate(raw * (crit ? 2 : 1), target.stats.def);
     if (att.kind === 'hero') {
-      for (const e of this.heroItemEffects()) if (e.kind === 'elementalDamage') amount += e.amount;
+      for (const e of itemEffects(this.heroOf(att))) if (e.kind === 'elementalDamage') amount += e.amount;
     }
     if (target.statuses.brace) amount = Math.max(1, Math.round(amount * 0.5));
     target.hp = Math.max(0, target.hp - amount);
@@ -431,17 +579,29 @@ export class Battle {
   private heal(u: Unit, amount: number, source: string): void {
     const before = u.hp;
     u.hp = Math.min(u.maxHp, u.hp + amount);
-    this.push({ kind: 'heal', unitId: u.id, amount: u.hp - before, text: `${source} restores ${u.hp - before} HP.` });
+    this.push({ kind: 'heal', unitId: u.id, amount: u.hp - before, text: `${source} restores ${u.hp - before} HP to ${u.name}.` });
   }
 
   private onDeath(dead: Unit, killer: Unit): void {
-    this.push({ kind: 'death', unitId: dead.id, text: `${dead.name} falls.` });
     if (dead.kind === 'hero') {
-      this.phase = 'lost';
+      const hero = this.heroOf(dead);
+      this.fallen.push(hero);
+      // Everything they carried drops where they fell. The party can pick it up.
+      const items = [...hero.inventory, ...SLOTS.map((s) => hero.equipment[s]).filter((i): i is Item => !!i)];
+      hero.inventory = [];
+      hero.equipment = {};
+      if (items.length || hero.coins) this.piles.push({ x: dead.x, y: dead.y, items, coins: 0 });
+      this.push({ kind: 'death', unitId: dead.id, text: `${dead.name} falls and fades away.${items.length ? ' Their gear lies where they stood.' : ''}` });
+      if (this.livingHeroes().length === 0) {
+        this.phase = 'lost';
+        return;
+      }
+      if (this.active === dead.heroIdx) this.advanceActive();
       return;
     }
+    this.push({ kind: 'death', unitId: dead.id, text: `${dead.name} falls.` });
     if (killer.kind === 'hero') {
-      for (const e of this.heroItemEffects()) {
+      for (const e of itemEffects(this.heroOf(killer))) {
         if (e.kind === 'healOnKill' && this.rng.chance(e.chance)) this.heal(killer, e.amount, 'Your gear');
       }
     }
@@ -449,61 +609,104 @@ export class Battle {
       this.bossDefeated = true;
       this.telegraph = [];
       this.chest = { x: dead.x, y: dead.y, opened: false };
-      this.push({ kind: 'info', text: `Floor ${this.floor} cleared! A Boss Chest appears.` });
-      if (this.floor > this.hero.highestCleared) {
-        this.hero.highestCleared = this.floor;
-        this.push({ kind: 'info', text: `You reached level ${heroLevel(this.hero)}!` });
-      }
+      this.bossOrb = this.orbSpotNear(dead);
+      this.push({ kind: 'info', text: `The boss falls! A chest appears, and the boss orb glows. Step on the orb to clear Floor ${this.floor}.` });
       for (const e of this.enemies()) e.awake = false;
       return;
     }
-    if (this.rng.chance(0.35)) this.giveLoot([generateItem(this.floor, this.rng)], 0);
+    const finder = killer.kind === 'hero' ? this.heroOf(killer) : this.hero;
+    if (this.rng.chance(0.35)) this.giveLoot(finder, [generateItem(this.floor, this.rng)], 0);
     const coins = this.rng.int(0, 2 + this.floor);
-    if (coins > 0) this.hero.coins += coins;
+    if (coins > 0) finder.coins += coins;
   }
 
-  private giveLoot(items: Item[], coins: number): void {
-    this.hero.coins += coins;
+  private orbSpotNear(p: Point): Point {
+    let best: Point | null = null;
+    for (let y = 0; y < HEIGHT; y++) {
+      for (let x = 0; x < WIDTH; x++) {
+        if (this.isWall(x, y) || (x === p.x && y === p.y)) continue;
+        if (this.units.some((u) => u.hp > 0 && u.x === x && u.y === y)) continue;
+        const d = dist(p, { x, y });
+        if (!best || d < dist(p, best) || (d === dist(p, best) && x > best.x)) best = { x, y };
+      }
+    }
+    return best ?? { x: p.x, y: p.y };
+  }
+
+  private giveLoot(hero: Hero, items: Item[], coins: number): void {
+    hero.coins += coins;
     for (const item of items) {
-      if (addToInventory(this.hero, item)) {
-        this.push({ kind: 'loot', text: `Loot: ${item.name} (Value ${item.value}).` });
+      if (addToInventory(hero, item)) {
+        this.trip.itemIds.add(item.id);
+        this.push({ kind: 'loot', text: `${this.party.length > 1 ? `${hero.name} finds` : 'Loot:'} ${item.name} (Value ${item.value}).` });
       } else {
-        this.push({ kind: 'loot', text: `Your bag is full. ${item.name} is left behind.` });
+        this.push({ kind: 'loot', text: `${hero.name}'s bag is full. ${item.name} is left behind.` });
       }
     }
     if (coins > 0) this.push({ kind: 'loot', text: `Coins: ${coins}.` });
   }
 
-  private tryOpenChest(): void {
-    const h = this.heroUnit();
-    if (!this.chest || this.chest.opened) return;
-    if (dist(h, this.chest) > 1) return;
-    this.chest.opened = true;
-    this.push({ kind: 'info', text: `Floor ${this.floor} Rewards - Boss Chest` });
-    const items = [generateItem(this.floor, this.rng), generateItem(this.floor, this.rng)];
-    if (this.rng.chance(0.5)) items.push(generateItem(this.floor, this.rng, { rarity: 'rare' }));
-    this.giveLoot(items, this.rng.int(5, 10) + this.floor * 3);
+  private tryPickups(h: Unit): void {
+    const hero = this.heroOf(h);
+    // Chest: opens for whoever reaches it.
+    if (this.chest && !this.chest.opened && dist(h, this.chest) <= 1) {
+      this.chest.opened = true;
+      this.push({ kind: 'info', text: `${h.name} opens the Floor ${this.floor} Boss Chest.` });
+      const items = [generateItem(this.floor, this.rng), generateItem(this.floor, this.rng)];
+      if (this.rng.chance(0.5)) items.push(generateItem(this.floor, this.rng, { rarity: 'rare' }));
+      this.giveLoot(hero, items, this.rng.int(5, 10) + this.floor * 3);
+    }
+    // A fallen friend's gear.
+    for (const pile of this.piles) {
+      if (dist(h, pile) > 1 || pile.items.length === 0) continue;
+      const taken: Item[] = [];
+      while (pile.items.length && hero.inventory.length < INVENTORY_SLOTS) {
+        const it = pile.items.shift()!;
+        hero.inventory.push(it);
+        taken.push(it);
+      }
+      if (taken.length) this.push({ kind: 'loot', text: `${h.name} gathers ${taken.length} item${taken.length === 1 ? '' : 's'} left by the fallen.` });
+      if (pile.items.length) this.push({ kind: 'loot', text: `${h.name}'s bag is full; ${pile.items.length} item(s) remain.` });
+    }
+    this.piles = this.piles.filter((p) => p.items.length);
+    // The boss orb clears the floor.
+    if (this.bossOrb && h.x === this.bossOrb.x && h.y === this.bossOrb.y) {
+      this.phase = 'cleared';
+      for (const u of this.livingHeroes()) {
+        const hh = this.heroOf(u);
+        if (this.floor > hh.highestCleared) {
+          hh.highestCleared = this.floor;
+          this.push({ kind: 'info', text: `${hh.name} reaches level ${heroLevel(hh)}!` });
+        }
+      }
+      this.push({ kind: 'info', text: `Floor ${this.floor} cleared. Leave the tower with everything, or take the door to Floor ${this.floor + 1}.` });
+    }
   }
 
   private afterHeroAction(): void {
     this.updateAwake();
-    this.tryOpenChest();
-    this.autoEnd();
+    this.tryPickups(this.heroUnit());
+    this.afterStep();
   }
 
-  private autoEnd(): void {
+  /** After a hero acts: if everyone has moved and acted, the enemies go; otherwise pass command on. */
+  private afterStep(): void {
     if (this.phase !== 'player') return;
-    if (this.heroMoved && this.heroActed) this.runEnemyPhase();
+    const h = this.heroUnit();
+    if (!(h.moved && h.acted)) return;
+    if (this.livingHeroes().every((u) => u.moved && u.acted)) this.runEnemyPhase();
+    else this.advanceActive();
   }
 
   /** Enemies notice you within 4 tiles (the boss within 3), and a noticed enemy alerts others within 2 of it. */
   private updateAwake(): void {
     if (this.bossDefeated) return;
-    const h = this.heroUnit();
-    for (const e of this.enemies()) {
-      if (!e.awake && dist(h, e) <= (e.isBoss ? 3 : 4)) {
-        e.awake = true;
-        this.push({ kind: 'info', unitId: e.id, text: `${e.name} notices you.` });
+    for (const h of this.livingHeroes()) {
+      for (const e of this.enemies()) {
+        if (!e.awake && dist(h, e) <= (e.isBoss ? 3 : 4)) {
+          e.awake = true;
+          this.push({ kind: 'info', unitId: e.id, text: `${e.name} notices you.` });
+        }
       }
     }
     // Enemies standing right next to a noticed one are alerted too (no chain reactions).
@@ -517,8 +720,11 @@ export class Battle {
     }
   }
 
+  private nearestHero(e: Unit): Unit | undefined {
+    return this.livingHeroes().sort((a, b) => dist(e, a) - dist(e, b) || a.hp - b.hp)[0];
+  }
+
   private runEnemyPhase(): void {
-    const h = this.heroUnit();
     const enemyTurn = this.enemies().some((e) => e.awake);
     if (enemyTurn) this.push({ kind: 'phase', side: 'enemy', text: 'Enemy turn' });
     for (const e of this.enemies()) {
@@ -529,26 +735,33 @@ export class Battle {
         this.push({ kind: 'info', unitId: e.id, text: `${e.name} is stunned and loses its turn.` });
         continue;
       }
-      if (e.isBoss) this.bossTurn(e, h);
-      else this.enemyTurn(e, h);
+      const target = this.nearestHero(e);
+      if (!target) break;
+      if (e.isBoss) this.bossTurn(e, target);
+      else this.enemyTurn(e, target);
       if (e.statuses.slow > 0) e.statuses.slow -= 1;
     }
     if (this.phase !== 'player') return;
-    // start of the hero's next turn
+    // start of the party's next turn
     this.turn += 1;
     if (enemyTurn) this.push({ kind: 'phase', side: 'player', text: `Your turn (turn ${this.turn})` });
-    this.heroMoved = false;
-    this.heroActed = false;
-    h.statuses.brace = false;
-    for (const k of Object.keys(this.cooldowns)) this.cooldowns[k] = Math.max(0, this.cooldowns[k] - 1);
-    h.mp = Math.min(h.maxMp, h.mp + 1 + Math.floor(h.maxMp * 0.03));
-    if (h.statuses.stun > 0) {
-      h.statuses.stun -= 1;
-      this.heroMoved = true;
-      this.heroActed = true;
-      this.push({ kind: 'info', text: 'You are stunned.' });
-      this.runEnemyPhase();
+    let stunnedAll = true;
+    for (const h of this.livingHeroes()) {
+      h.moved = false;
+      h.acted = false;
+      h.statuses.brace = false;
+      for (const k of Object.keys(h.cooldowns)) h.cooldowns[k] = Math.max(0, h.cooldowns[k] - 1);
+      h.mp = Math.min(h.maxMp, h.mp + 1 + Math.floor(h.maxMp * 0.03));
+      if (h.statuses.stun > 0) {
+        h.statuses.stun -= 1;
+        h.moved = true;
+        h.acted = true;
+        this.push({ kind: 'info', unitId: h.id, text: `${h.name} is stunned.` });
+      } else stunnedAll = false;
     }
+    const first = this.livingHeroes().find((u) => !(u.moved && u.acted));
+    if (first) this.active = first.heroIdx!;
+    if (stunnedAll && this.livingHeroes().length) this.runEnemyPhase();
   }
 
   private enemyTurn(e: Unit, h: Unit): void {
@@ -560,10 +773,10 @@ export class Battle {
   private bossTurn(e: Unit, h: Unit): void {
     e.bossTurns += 1;
     if (this.telegraph.length > 0) {
-      const struck = this.telegraph.some((p) => p.x === h.x && p.y === h.y);
+      const struck = this.livingHeroes().filter((u) => this.telegraph.some((p) => p.x === u.x && p.y === u.y));
       this.push({ kind: 'info', unitId: e.id, text: 'The bell tolls!' });
-      if (struck) this.strike(e, h, e.stats.dmg * 2, { label: 'tolls the bell on', sureHit: true });
-      else this.push({ kind: 'info', text: 'You are clear of the toll.' });
+      if (struck.length) for (const u of struck) { if (this.phase === 'player') this.strike(e, u, e.stats.dmg * 2, { label: 'tolls the bell on', sureHit: true }); }
+      else this.push({ kind: 'info', text: 'Everyone is clear of the toll.' });
       this.telegraph = [];
       return;
     }
@@ -629,6 +842,10 @@ export class Battle {
   private push(e: BattleEvent): void {
     this.log.push(e);
   }
+}
+
+function itemEffects(hero: Hero) {
+  return SLOTS.flatMap((s) => hero.equipment[s]?.effects ?? []);
 }
 
 const DIRS: Array<[number, number]> = [[1, 0], [-1, 0], [0, 1], [0, -1]];

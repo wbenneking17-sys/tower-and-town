@@ -31,9 +31,9 @@ function geared(cls: HeroClassId, level: number, gearFloor: number, seed: number
 
 function run(b: Battle): { win: boolean; hpLeft: number; turns: number } {
   let t = 0;
-  while (b.phase === 'player' && !b.bossDefeated && t < 250) { t++; smartTurn(b); }
+  while (b.phase === "player" && t < 300) { t++; smartTurn(b); }
   const h = b.heroUnit();
-  return { win: b.bossDefeated, hpLeft: b.bossDefeated ? h.hp / h.maxHp : 0, turns: t };
+  return { win: b.phase === "cleared", hpLeft: b.phase === "cleared" ? h.hp / h.maxHp : 0, turns: t };
 }
 
 function scenario(name: string, make: (seed: number) => Battle) {

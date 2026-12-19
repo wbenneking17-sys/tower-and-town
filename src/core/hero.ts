@@ -50,8 +50,8 @@ export const CLASSES: Record<HeroClassId, HeroClassDef> = {
     blurb: 'A ranged caster who bends light into lances, blinds foes and mends wounds.',
     paths: ['Radiance', 'Mending'],
     abilities: [
-      { id: 'lightLance', name: 'Light Lance', path: 'Radiance', target: 'enemy', range: 5, mana: 5, cooldown: 1,
-        description: 'Deal 75% of weapon damage + Magic Power at range 5.' },
+      { id: 'lightLance', name: 'Light Lance', path: 'Radiance', target: 'enemy', range: 4, mana: 6, cooldown: 2,
+        description: 'Deal 75% of weapon damage + Magic Power at range 4.' },
       { id: 'dazzle', name: 'Dazzle', path: 'Radiance', target: 'enemy', range: 5, mana: 6, cooldown: 3,
         description: 'Target moves 2 fewer tiles and has half Hit Chance for 2 turns.' },
       { id: 'mend', name: 'Mend', path: 'Mending', target: 'self', range: 0, mana: 10, cooldown: 3,
@@ -111,12 +111,13 @@ export function totalStats(hero: Hero): Stats {
   return s;
 }
 
-export function moveTiles(stats: Stats): number {
-  return 4 + Math.floor(stats.move * 10);
+/** Tiles per move. Casters are a step slower than fighters. */
+export function moveTiles(stats: Stats, classId: HeroClassId = 'bulwark'): number {
+  return (classId === 'lumen' ? 3 : 4) + Math.floor(stats.move * 10);
 }
 
 export function basicAttackRange(hero: Hero): number {
-  return isRangedWeapon(hero.equipment.mainHand) ? 4 : 1;
+  return isRangedWeapon(hero.equipment.mainHand) ? 3 : 1;
 }
 
 export function canEquip(hero: Hero, item: Item): boolean {

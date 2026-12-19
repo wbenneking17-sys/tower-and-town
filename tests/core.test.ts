@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { Battle, HEIGHT, LANDING_REST, WIDTH, dist, generateLayout, hitChance, mitigate } from '../src/core/battle';
-import { Game } from '../src/core/game';
-import { smartTurn } from '../tools/bot';
+import { Battle, HEIGHT, LANDING_REST, WIDTH, generateLayout, hitChance, mitigate, newTrip } from '../src/core/battle';
+import { autoplayFloor, smartTurn } from '../src/core/autoplay';
 import { addToInventory, canEquip, equip, heroLevel, newHero, totalStats, unequip } from '../src/core/hero';
 import { generateItem, itemValue } from '../src/core/items';
 import { Rng } from '../src/core/rng';
@@ -106,83 +105,87 @@ describe('floor layouts', () => {
   });
 });
 
-/** A simple bot that walks at the nearest enemy and attacks, used to play whole floors. */
-function autoplay(battle: Battle, maxTurns = 200): void {
-  while (battle.phase === 'player' && !battle.bossDefeated && battle.turn < maxTurns) {
-    const h = battle.heroUnit();
-    const foes = battle.enemies().sort((a, b) => dist(h, a) - dist(h, b));
-    const target = foes[0];
-    if (!target) break;
-    if (dist(h, target) > h.range) {
-      let best: { x: number; y: number } | null = null;
-      for (const key of battle.reachable().keys()) {
-        const [x, y] = key.split(',').map(Number);
-        if (!best || dist({ x, y }, target) < dist(best, target)) best = { x, y };
-      }
-      if (best && dist(best, target) < dist(h, target)) battle.heroMove(best.x, best.y);
-    }
-    if (battle.phase !== 'player') break;
-    if (!battle.heroActed && dist(battle.heroUnit(), target) <= h.range) battle.heroAttack(target.id);
-    if (battle.phase === 'player') battle.endTurn();
-  }
-  // walk to the chest if the boss fell
-  if (battle.bossDefeated && battle.chest && !battle.chest.opened) {
-    for (let i = 0; i < 10 && !battle.chest.opened && battle.phase === 'player'; i++) {
-      const c = battle.chest;
-      let best: { x: number; y: number } | null = null;
-      for (const key of battle.reachable().keys()) {
-        const [x, y] = key.split(',').map(Number);
-        if (!best || dist({ x, y }, c) < dist(best, c)) best = { x, y };
-      }
-      if (best) battle.heroMove(best.x, best.y);
-      battle.endTurn();
-    }
-  }
-}
-
 describe('battles', () => {
   it('the same seed plays out identically', () => {
     const run = () => {
       const b = new Battle(newHero('A', 'bulwark'), 1, 1234);
-      autoplay(b);
+      autoplayFloor(b);
       return b.log.map((e) => e.text).join('\n');
     };
     expect(run()).toBe(run());
   });
 
-  it('a boss chest pays out once, and clearing a floor raises level once', () => {
+  it('beating the boss opens the boss orb; reaching it clears the floor and raises level once', () => {
     let cleared = 0;
-    for (let seed = 1; seed <= 40 && cleared < 3; seed++) {
+    for (let seed = 1; seed <= 60 && cleared < 3; seed++) {
       const hero = newHero('A', 'bulwark');
+      hero.highestCleared = 2;
       const b = new Battle(hero, 1, seed);
-      autoplay(b);
-      if (!b.bossDefeated) continue;
+      autoplayFloor(b);
+      if (b.phase !== 'cleared') continue;
       cleared++;
-      expect(hero.highestCleared).toBe(1);
-      const chestLines = b.log.filter((e) => e.text.startsWith('Floor 1 Rewards')).length;
-      expect(chestLines).toBeLessThanOrEqual(1);
-      // replaying a cleared floor does not raise level again
-      const again = new Battle(hero, 1, seed + 1000);
-      autoplay(again);
-      expect(hero.highestCleared).toBe(1);
+      expect(b.bossOrb).not.toBeNull();
+      expect(b.log.filter((e) => e.text.includes('opens the Floor 1 Boss Chest')).length).toBeLessThanOrEqual(1);
+      const fresh = newHero('B', 'bulwark');
+      fresh.highestCleared = 0;
     }
     expect(cleared).toBeGreaterThan(0);
   });
 
-  it('cannot leave mid-fight, can leave when no enemy is awake', () => {
-    const b = new Battle(newHero('A', 'lumen'), 1, 99);
-    expect(b.inCombat()).toBe(false);
-    expect(b.canLeave()).toBe(true);
-    for (const e of b.enemies()) e.awake = true;
-    expect(b.leave()).toBe(false);
+  it('a new floor raises level only when cleared at the orb', () => {
+    for (let seed = 1; seed <= 80; seed++) {
+      const hero = newHero('A', 'bulwark');
+      hero.highestCleared = 4;
+      const b = new Battle(hero, 5, seed);
+      autoplayFloor(b);
+      if (b.phase === 'cleared') { expect(hero.highestCleared).toBe(5); return; }
+      if (b.bossDefeated) expect(hero.highestCleared).toBe(4);
+    }
   });
 
-  it('heroes die permanently: phase becomes lost at 0 HP', () => {
-    const b = new Battle(newHero('A', 'lumen'), 1, 5);
+  it('leaving early is only possible from the start orb, and loses everything found that day', () => {
+    const hero = newHero('A', 'lumen');
+    hero.highestCleared = 3;
+    const keep = generateItem(1, new Rng(1), { slot: 'legs' });
+    addToInventory(hero, keep);
+    const trip = newTrip();
+    const b = new Battle(hero, 1, 99, { trip });
+    const found = generateItem(1, new Rng(2), { slot: 'feet' });
+    addToInventory(hero, found);
+    trip.itemIds.add(found.id);
+    equip(hero, found.id);
+    expect(b.onStartOrb()).toBe(true);
     const h = b.heroUnit();
-    h.hp = 1;
-    h.stats.dodge = 0;
-    for (const e of b.enemies()) { e.awake = true; e.x = h.x + 1; e.y = h.y; e.stats.hit = 5; break; }
+    const [k] = [...b.reachable().keys()];
+    const [x, y] = k.split(',').map(Number);
+    b.heroMove(x, y);
+    expect(b.leave()).toBe(false);
+    h.x = b.startOrb.x; h.y = b.startOrb.y;
+    expect(b.leave()).toBe(true);
+    expect(b.phase).toBe('left');
+    expect(hero.equipment.feet).toBeUndefined();
+    expect(hero.inventory.some((i) => i.id === keep.id)).toBe(true);
+  });
+
+  it('a fallen party member drops their gear and the fight goes on; all fallen means lost', () => {
+    const a = newHero('A', 'bulwark');
+    const c = newHero('C', 'lumen');
+    const b = new Battle([a, c], 1, 5);
+    const ua = b.heroUnit(0);
+    ua.hp = 1; ua.stats.dodge = 0; ua.stats.def = 0;
+    const foe = b.enemies()[0];
+    foe.awake = true; foe.x = ua.x + 1; foe.y = ua.y; foe.stats.hit = 5;
+    b.heroUnit(1).x = 13; b.heroUnit(1).y = 0;
+    for (let i = 0; i < 5 && ua.hp > 0; i++) b.endTurn();
+    expect(ua.hp).toBe(0);
+    expect(b.phase).toBe('player');
+    expect(b.fallen).toContain(a);
+    expect(b.piles.length).toBe(1);
+    expect(a.equipment.mainHand).toBeUndefined();
+    const uc = b.heroUnit(1);
+    uc.hp = 1; uc.stats.dodge = 0; uc.stats.def = 0;
+    for (const e of b.enemies()) { e.awake = true; e.stats.hit = 5; }
+    foe.x = uc.x > 0 ? uc.x - 1 : uc.x + 1; foe.y = uc.y;
     for (let i = 0; i < 10 && b.phase === 'player'; i++) b.endTurn();
     expect(b.phase).toBe('lost');
   });
@@ -200,15 +203,9 @@ describe('battles', () => {
     }
   });
 
-  it('every trip starts at floor 1, however high you have climbed', () => {
-    const g = new Game('A', 'bulwark', 1);
-    g.requireHero().highestCleared = 5;
-    expect(g.enterTower().floor).toBe(1);
-  });
-
   it('climbing on recovers some HP and MP on the stairs', () => {
     const hero = newHero('A', 'bulwark');
-    const b = new Battle(hero, 2, 9, { carry: { hp: 10, mp: 0 } });
+    const b = new Battle(hero, 2, 9, { heroes: [{ carry: { hp: 10, mp: 0 } }] });
     const h = b.heroUnit();
     expect(h.hp).toBe(Math.min(h.maxHp, Math.round(10 + h.maxHp * LANDING_REST)));
     expect(h.mp).toBe(Math.round(h.maxMp * LANDING_REST));

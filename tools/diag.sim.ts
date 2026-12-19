@@ -13,8 +13,8 @@ it('diag', () => {
     const hero = newHero('A', cls); hero.highestCleared = f; const rng = new Rng(s*31+7);
     for (const slot of SLOTS) { let it = generateItem(f, rng, { slot }); for (let g=0; g<60; g++){ const want = slot==='mainHand'?(cls==='lumen'?'wand':'blade'):slot==='offHand'?(cls==='lumen'?'focus':'shield'):undefined; if(!want||it.weaponKind===want)break; it=generateItem(f,rng,{slot}); } addToInventory(hero,it); equip(hero,it.id); }
     const b = new Battle(hero, f, s*101); let t=0;
-    while (b.phase==='player' && !b.bossDefeated && t<250) { t++; smartTurn(b); }
-    if (!b.bossDefeated) {
+    while (b.phase==='player' && t<300) { t++; smartTurn(b); }
+    if (b.phase !== 'cleared') {
       const hits = b.log.filter(e => e.kind==='attack' && e.targetId==='hero');
       const by: Record<string, number> = {}; for (const e of hits) { const u = b.units.find(u=>u.id===e.unitId)!; by[u.name]=(by[u.name]??0)+(e.amount??0); }
       const k = b.phase==='lost' ? 'dead' : 'stall'; causes[k]=(causes[k]??0)+1;
