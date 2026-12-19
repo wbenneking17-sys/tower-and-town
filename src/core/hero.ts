@@ -34,7 +34,7 @@ export const CLASSES: Record<HeroClassId, HeroClassDef> = {
     blurb: 'A sturdy melee fighter who shrugs off hits and bashes foes senseless.',
     paths: ['Guard', 'Endure'],
     abilities: [
-      { id: 'shieldBash', name: 'Shield Bash', path: 'Guard', target: 'enemy', range: 1, mana: 6, cooldown: 3,
+      { id: 'shieldBash', name: 'Shield Bash', path: 'Guard', target: 'enemy', range: 1, mana: 6, cooldown: 2,
         description: 'Deal weapon damage + half your Defense. 60% chance to stun for 1 turn.' },
       { id: 'brace', name: 'Brace', path: 'Guard', target: 'self', range: 0, mana: 5, cooldown: 4,
         description: 'Take 50% less damage until your next turn.' },
@@ -50,12 +50,12 @@ export const CLASSES: Record<HeroClassId, HeroClassDef> = {
     blurb: 'A ranged caster who bends light into lances, blinds foes and mends wounds.',
     paths: ['Radiance', 'Mending'],
     abilities: [
-      { id: 'lightLance', name: 'Light Lance', path: 'Radiance', target: 'enemy', range: 5, mana: 2, cooldown: 0,
-        description: 'Deal weapon damage + Magic Power at range 5.' },
+      { id: 'lightLance', name: 'Light Lance', path: 'Radiance', target: 'enemy', range: 5, mana: 5, cooldown: 1,
+        description: 'Deal 75% of weapon damage + Magic Power at range 5.' },
       { id: 'dazzle', name: 'Dazzle', path: 'Radiance', target: 'enemy', range: 5, mana: 6, cooldown: 3,
         description: 'Target moves 2 fewer tiles and has half Hit Chance for 2 turns.' },
-      { id: 'mend', name: 'Mend', path: 'Mending', target: 'self', range: 0, mana: 8, cooldown: 2,
-        description: 'Heal yourself for weapon damage + 2x Magic Power.' },
+      { id: 'mend', name: 'Mend', path: 'Mending', target: 'self', range: 0, mana: 10, cooldown: 3,
+        description: 'Heal yourself for weapon damage + Magic Power.' },
       { id: 'flare', name: 'Flare', path: 'Mending', target: 'tile', range: 5, mana: 15, cooldown: 0, oncePerFloor: true,
         description: 'Burst of light on a tile and its neighbors for 1.2x (weapon damage + Magic Power). Once per floor.' },
     ],
@@ -89,8 +89,8 @@ export function baseStats(classId: HeroClassId, level: number): Stats {
     crit: 0.01,
   };
   if (classId === 'bulwark') {
-    s.hp = Math.round(s.hp * 1.3) + 6;
-    s.def += 3;
+    s.hp = Math.round(s.hp * 1.4) + 10;
+    s.def += 5;
   } else {
     s.mp = Math.round(s.mp * 1.4);
     s.magic = 2 * level;

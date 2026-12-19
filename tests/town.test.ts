@@ -81,13 +81,13 @@ describe('game day cycle', () => {
   it('cannot deposit while inside the tower', () => {
     const g = new Game('A', 'bulwark', 3);
     addToInventory(g.hero!, generateItem(1, new Rng(1)));
-    g.enterTower(1);
+    g.enterTower();
     expect(g.depositItems(g.hero!.inventory.map((i) => i.id))).toBe(0);
   });
 
   it('leaving the tower brings you to evening, ending the day brings morning', () => {
     const g = new Game('A', 'lumen', 3);
-    const b = g.enterTower(1);
+    const b = g.enterTower();
     expect(b.leave()).toBe(true);
     g.settleBattle();
     expect(g.phase).toBe('evening');
@@ -100,7 +100,7 @@ describe('game day cycle', () => {
     const g = new Game('A', 'lumen', 3);
     g.town.level = 2;
     g.town.reserve = 500;
-    const b = g.enterTower(1);
+    const b = g.enterTower();
     b.phase = 'lost';
     g.settleBattle();
     expect(g.hero).toBeNull();
@@ -117,10 +117,10 @@ describe('game day cycle', () => {
   it('the rest bonus raises max HP for the trip', () => {
     const g = new Game('A', 'bulwark', 3);
     g.town.level = 2;
-    const plain = new Game('A', 'bulwark', 3).enterTower(1).heroUnit().maxHp;
+    const plain = new Game('A', 'bulwark', 3).enterTower().heroUnit().maxHp;
     expect(g.eat(false)).toBe(true);
     expect(g.eat(false)).toBe(false);
-    expect(g.enterTower(1).heroUnit().maxHp).toBe(plain + 20);
+    expect(g.enterTower().heroUnit().maxHp).toBe(plain + 20);
   });
 
   it('save and load round-trips without changes', () => {
@@ -136,7 +136,7 @@ describe('game day cycle', () => {
 
   it('a save taken in the tower loads as evening, with the bag as it was', () => {
     const g = new Game('A', 'lumen', 77);
-    g.enterTower(1);
+    g.enterTower();
     const d = g.toSave();
     expect(d.phase).toBe('evening');
   });

@@ -20,6 +20,7 @@ let selectedAbility: AbilityDef | null = null;
 let selectedIds = new Set<string>();
 let message = '';
 let confirmNewGame = false;
+let bagOpen = false;
 
 // ---------- saving ----------
 
@@ -480,7 +481,7 @@ function renderTown(): void {
   );
 
   // --- side panel ---
-  const maxF = g.maxEnterableFloor();
+  const best = hero.highestCleared;
   const sidebits: Array<HTMLElement | string> = [
     el('div', {},
       el('h2', {}, `${hero.name}, ${CLASSES[hero.classId].name}`),
@@ -491,17 +492,15 @@ function renderTown(): void {
   if (isMorning) {
     sidebits.push(el('div', {},
       el('h3', {}, 'Enter the tower'),
-      el('div', { class: 'floors' },
-        ...Array.from({ length: maxF }, (_, i) => i + 1).map((f) =>
-          button(`${f}`, () => {
-            message = '';
-            selectedAbility = null;
-            g.enterTower(f);
-            saveGame();
-            render();
-          }, { cls: f === maxF ? 'primary' : '', title: f === maxF ? 'New floor' : 'Replay a cleared floor' })),
-      ),
-      el('p', { class: 'kbd', style: 'margin-top:6px' }, `Floor ${maxF} is new. Clearing it raises you to level ${maxF}. One trip a day.`),
+      button('Climb from floor 1', () => {
+        message = '';
+        selectedAbility = null;
+        g.enterTower();
+        saveGame();
+        render();
+      }, { cls: 'primary' }),
+      el('p', { class: 'kbd', style: 'margin-top:6px' },
+        `Every climb starts at floor 1. After each boss, climb on (you recover 30% HP and MP on the stairs) or head home. ${best ? `Your best is floor ${best}; clearing floor ${best + 1} raises you to level ${best + 1}.` : 'Clearing a floor sets your level.'} One trip a day.`),
       hasBuilding(town, 'inn') && !g.ateToday ? el('p', { class: 'kbd' }, 'Tip: eat at the inn first.') : '',
     ));
     sidebits.push(button(`Skip the tower and end the day (upkeep ${dues})`, () => {
@@ -546,6 +545,35 @@ function statBlock(s: ReturnType<typeof totalStats>): HTMLElement {
   ];
   for (const [k, v] of rows) grid.append(el('span', { class: 'muted' }, k), el('span', {}, v));
   return grid;
+}
+
+/** Your bag during a climb: click gear you can wear to put it on. */
+function battleBag(b: NonNullable<Game['battle']>): HTMLElement {
+  const hero = b.hero;
+  const st = b.equipStatus();
+  const wearable = hero.inventory.filter((i) => canEquip(hero, i));
+  const box = el('details', { class: 'battle-bag' });
+  if (bagOpen) box.setAttribute('open', '');
+  box.addEventListener('toggle', () => { bagOpen = box.open; });
+  box.append(el('summary', {}, `Bag: ${wearable.length} item${wearable.length === 1 ? '' : 's'} you can wear`));
+  if (!hero.inventory.length) box.append(el('div', { class: 'muted' }, 'Empty.'));
+  else box.append(el('div', { class: 'kbd' }, st.usable ? (st.costsAction ? 'Equipping takes your action while enemies hunt you.' : 'No one is hunting you, so equipping is free.') : (st.reason ?? '')));
+  const list = el('div', { class: 'bag-list' });
+  for (const item of hero.inventory) {
+    const ok = canEquip(hero, item);
+    const cur = hero.equipment[item.slot];
+    const btn = button(`${item.name} · ${SLOT_LABELS[item.slot]}`, () => {
+      message = '';
+      act(() => {
+        const res = b.heroEquip(item.id);
+        if (!res.ok) message = res.reason;
+      });
+    }, { cls: `small${item.rarity === 'rare' ? ' rare-text' : ''}`, disabled: !ok || !st.usable });
+    withTooltip(btn, item, ok ? (cur ? `Replaces ${cur.name}` : 'Fills an empty slot') : undefined);
+    list.append(btn);
+  }
+  box.append(list);
+  return box;
 }
 
 /** While a turn replays: same panel, buttons off. */
@@ -602,6 +630,7 @@ function renderBattle(): void {
     message ? el('div', { style: 'font-size:13px;color:#ffcf7a' }, message) : '',
     selectedAbility ? el('div', { style: 'font-size:13px;color:#e2b45a' }, `Choose a target for ${selectedAbility.name} (Esc to cancel).`) : '',
     abil,
+    battleBag(b),
     el('div', { class: 'row' },
       button('End turn (Space)', () => { selectedAbility = null; act(() => b.endTurn()); }, { disabled: b.phase !== 'player', cls: 'primary' }),
       b.bossDefeated
@@ -610,7 +639,7 @@ function renderBattle(): void {
           message = '';
           g.climb();
           render();
-        }, { disabled: b.phase !== 'player', title: 'Keep going with the HP and MP you have left.' })
+        }, { disabled: b.phase !== 'player', title: 'Keep going. You recover 30% of your HP and MP on the stairs.' })
         : '',
       button(b.bossDefeated ? 'Exit, head home' : 'Leave early', () => { b.leave(); afterBattleAction(); }, {
         disabled: !b.canLeave(),

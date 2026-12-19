@@ -1,33 +1,75 @@
 import { it } from 'vitest';
-import { Battle, dist } from '../src/core/battle';
-import { newHero, equip, addToInventory } from '../src/core/hero';
+import { Battle } from '../src/core/battle';
+import { smartTurn } from './bot';
+import { newHero, equip, addToInventory, totalStats } from '../src/core/hero';
+import type { Hero, HeroClassId } from '../src/core/hero';
 import { generateItem } from '../src/core/items';
 import { Rng } from '../src/core/rng';
 import { SLOTS } from '../src/core/types';
-function play(b: Battle) {
-  let t=0;
-  while (b.phase==='player' && !b.bossDefeated && t<300) {
-    t++;
-    const h=b.heroUnit(); const foes=b.enemies().sort((a,c)=>dist(h,a)-dist(h,c)); const tg=foes[0];
-    if (dist(h,tg)>h.range){let best:any=null; for(const k of b.reachable().keys()){const [x,y]=k.split(',').map(Number); if(!best||dist({x,y},tg)<dist(best,tg)) best={x,y};} if(best&&dist(best,tg)<dist(h,tg)) b.heroMove(best.x,best.y);}
-    if (b.phase!=='player') break;
-    if(!b.heroActed && dist(b.heroUnit(),tg)<=h.range) b.heroAttack(tg.id);
-    if(b.phase==='player') b.endTurn();
-  }
-}
-it('sim', () => {
-  for (const floor of [1, 5, 10, 25, 50]) for (const cls of ['bulwark','lumen'] as const) {
-    let wins=0, hpLeft=0;
-    for (let seed=1; seed<=20; seed++) {
-      const hero = newHero('A', cls);
-      hero.highestCleared = floor-1;
-      const rng = new Rng(seed*7);
-      if (floor>1) for (const slot of SLOTS) { const it = generateItem(floor-1, rng, {slot}); if (cls==='lumen'&&slot==='mainHand') it.weaponKind='wand'; if(cls==='lumen'&&slot==='offHand'){it.weaponKind='focus';} addToInventory(hero,it); equip(hero,it.id); }
-      hero.inventory=[];
-      const b = new Battle(hero, floor, seed);
-      play(b);
-      if (b.bossDefeated) { wins++; hpLeft += b.heroUnit().hp / b.heroUnit().maxHp; }
+
+const log = (...a: unknown[]) => process.stdout.write(a.join(' ') + '\n');
+const N = Number(process.env.SIM_N ?? 40);
+
+function geared(cls: HeroClassId, level: number, gearFloor: number, seed: number): Hero {
+  const hero = newHero('A', cls);
+  hero.highestCleared = level;
+  if (gearFloor < 1) return hero;
+  const rng = new Rng(seed * 31 + 7);
+  for (const slot of SLOTS) {
+    let item = generateItem(gearFloor, rng, { slot });
+    for (let g = 0; g < 60; g++) {
+      const want = slot === 'mainHand' ? (cls === 'lumen' ? 'wand' : 'blade') : slot === 'offHand' ? (cls === 'lumen' ? 'focus' : 'shield') : undefined;
+      if (!want || item.weaponKind === want) break;
+      item = generateItem(gearFloor, rng, { slot });
     }
-    console.log(`floor ${floor} ${cls}: wins ${wins}/20, avg hp left ${(hpLeft/Math.max(1,wins)*100).toFixed(0)}%`);
+    addToInventory(hero, item);
+    equip(hero, item.id);
   }
+  hero.inventory = [];
+  return hero;
+}
+
+function run(b: Battle): { win: boolean; hpLeft: number; turns: number } {
+  let t = 0;
+  while (b.phase === 'player' && !b.bossDefeated && t < 250) { t++; smartTurn(b); }
+  const h = b.heroUnit();
+  return { win: b.bossDefeated, hpLeft: b.bossDefeated ? h.hp / h.maxHp : 0, turns: t };
+}
+
+function scenario(name: string, make: (seed: number) => Battle) {
+  let wins = 0, hp = 0, turns = 0;
+  for (let s = 1; s <= N; s++) { const r = run(make(s)); if (r.win) { wins++; hp += r.hpLeft; } turns += r.turns; }
+  log(`${name.padEnd(38)} win ${String(Math.round((wins / N) * 100)).padStart(3)}%  hp left ${String(Math.round((hp / Math.max(1, wins)) * 100)).padStart(3)}%  turns ${(turns / N).toFixed(0)}`);
+}
+
+it('balance', () => {
+  for (const cls of ['bulwark', 'lumen'] as const) {
+    log(`--- ${cls}`);
+    scenario(`F1 starter gear (new hero)`, (s) => new Battle(newHero('A', cls), 1, s * 101));
+    for (const f of [2, 3, 5, 10, 20, 40]) {
+      scenario(`F${f} frontier (lvl ${f - 1}, F${f - 1} gear)`, (s) => new Battle(geared(cls, f - 1, f - 1, s), f, s * 101));
+      scenario(`F${f} par (lvl ${f}, F${f} gear)`, (s) => new Battle(geared(cls, f, f, s), f, s * 101));
+    }
+    for (const L of [1, 3, 5, 10]) {
+      let reachPar = 0, frontier = 0, hpAtPar = 0;
+      for (let seed = 1; seed <= N; seed++) {
+        const hero = geared(cls, L, L, seed);
+        let carry: { hp: number; mp: number } | undefined;
+        let ok = true;
+        for (let f = 1; f <= L + 1 && ok; f++) {
+          const b = new Battle(hero, f, seed * 977 + f, { carry });
+          const r = run(b);
+          if (!r.win) { ok = false; break; }
+          const h = b.heroUnit();
+          carry = { hp: h.hp, mp: h.mp };
+          if (f === L) { reachPar++; hpAtPar += h.hp / h.maxHp; }
+          if (f === L + 1) frontier++;
+        }
+        hero.highestCleared = L;
+      }
+      log(`daily climb lvl ${L}: clear F1-F${L} ${Math.round((reachPar / N) * 100)}% (hp left ${Math.round((hpAtPar / Math.max(1, reachPar)) * 100)}%), then F${L + 1} ${Math.round((frontier / N) * 100)}%`);
+    }
+    for (const f of [5, 10]) scenario(`F${f - 2} two below (lvl ${f})`, (s) => new Battle(geared(cls, f, f, s), f - 2, s * 101));
+  }
+  void totalStats;
 });

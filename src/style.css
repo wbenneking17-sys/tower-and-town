@@ -87,3 +87,6 @@ input[type=text] { background: #111318; color: var(--text); border: 1px solid va
 button.small { padding: 5px 8px; font-size: 12px; }
 button.warn-btn { border-color: #ff9b7a; color: #ff9b7a; }
 .rare-text { color: var(--rare); }
+.battle-bag { font-size: 13px; }
+.battle-bag summary { cursor: pointer; color: var(--gold); }
+.bag-list { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; max-height: 150px; overflow-y: auto; }

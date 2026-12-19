@@ -94,21 +94,20 @@ export class Game {
 
   // ---------- tower ----------
 
-  maxEnterableFloor(): number {
-    return this.requireHero().highestCleared + 1;
-  }
-
-  enterTower(floor: number): Battle {
+  /**
+   * Every trip starts at floor 1. An "elevator" to any floor you have reached exists in the story,
+   * but it is not available yet.
+   */
+  enterTower(): Battle {
     const hero = this.requireHero();
     if (this.phase !== 'morning') throw new Error('You can only enter the tower in the morning.');
-    if (floor < 1 || floor > this.maxEnterableFloor()) throw new Error(`Floor ${floor} is locked.`);
     const bonus: Partial<Stats> = { ...this.currentRestBonus() };
     if (hasBuilding(this.town, 'shrine')) {
       bonus.hp = (bonus.hp ?? 0) + Math.round(totalStats(hero).hp * 0.1);
     }
     this.tripBonus = bonus;
     this.phase = 'tower';
-    this.battle = this.newBattle(floor);
+    this.battle = this.newBattle(1);
     return this.battle;
   }
 

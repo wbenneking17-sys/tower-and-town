@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { Battle, HEIGHT, WIDTH, dist, generateLayout, hitChance, mitigate } from '../src/core/battle';
+import { Battle, HEIGHT, LANDING_REST, WIDTH, dist, generateLayout, hitChance, mitigate } from '../src/core/battle';
 import { Game } from '../src/core/game';
+import { smartTurn } from '../tools/bot';
 import { addToInventory, canEquip, equip, heroLevel, newHero, totalStats, unequip } from '../src/core/hero';
 import { generateItem, itemValue } from '../src/core/items';
 import { Rng } from '../src/core/rng';
@@ -186,21 +187,50 @@ describe('battles', () => {
     expect(b.phase).toBe('lost');
   });
 
-  it('floor 1 is winnable by a simple bot for both classes most of the time', () => {
+  it('floor 1 with starter gear is a struggle, not a walkover (careful bot wins 40-95%)', () => {
     for (const cls of ['bulwark', 'lumen'] as const) {
       let wins = 0;
-      for (let seed = 1; seed <= 30; seed++) {
-        const b = new Battle(newHero('A', cls), 1, seed);
-        autoplay(b);
+      for (let seed = 1; seed <= 40; seed++) {
+        const b = new Battle(newHero('A', cls), 1, seed * 101);
+        for (let t = 0; t < 250 && b.phase === 'player' && !b.bossDefeated; t++) smartTurn(b);
         if (b.bossDefeated) wins++;
       }
-      expect(wins).toBeGreaterThanOrEqual(10);
+      expect(wins).toBeGreaterThanOrEqual(16);
+      expect(wins).toBeLessThanOrEqual(38);
     }
   });
 
-  it('game only lets you enter floors up to one past your best', () => {
+  it('every trip starts at floor 1, however high you have climbed', () => {
     const g = new Game('A', 'bulwark', 1);
-    expect(() => g.enterTower(2)).toThrow();
-    expect(g.enterTower(1).floor).toBe(1);
+    g.requireHero().highestCleared = 5;
+    expect(g.enterTower().floor).toBe(1);
+  });
+
+  it('climbing on recovers some HP and MP on the stairs', () => {
+    const hero = newHero('A', 'bulwark');
+    const b = new Battle(hero, 2, 9, { carry: { hp: 10, mp: 0 } });
+    const h = b.heroUnit();
+    expect(h.hp).toBe(Math.min(h.maxHp, Math.round(10 + h.maxHp * LANDING_REST)));
+    expect(h.mp).toBe(Math.round(h.maxMp * LANDING_REST));
+  });
+
+  it('gear can be equipped mid-climb: free when nothing hunts you, costs your action in a fight', () => {
+    const hero = newHero('A', 'bulwark');
+    hero.highestCleared = 3;
+    const rng = new Rng(4);
+    const a = generateItem(1, rng, { slot: 'legs' });
+    const c = generateItem(1, rng, { slot: 'feet' });
+    addToInventory(hero, a);
+    addToInventory(hero, c);
+    const b = new Battle(hero, 1, 11);
+    for (const e of b.enemies()) e.awake = false;
+    const before = b.heroUnit().maxHp;
+    expect(b.heroEquip(a.id).ok).toBe(true);
+    expect(b.heroActed).toBe(false);
+    expect(b.heroUnit().maxHp).toBe(before + (a.stats.hp ?? 0));
+    b.enemies()[0].awake = true;
+    expect(b.equipStatus().costsAction).toBe(true);
+    expect(b.heroEquip(c.id).ok).toBe(true);
+    expect(hero.equipment.feet?.id).toBe(c.id);
   });
 });

@@ -1,5 +1,5 @@
-import { CLASSES, addToInventory, basicAttackRange, heroLevel, moveTiles, totalStats } from './hero';
-import type { AbilityDef, Hero } from './hero';
+import { CLASSES, addToInventory, basicAttackRange, equip, heroLevel, moveTiles, totalStats } from './hero';
+import type { AbilityDef, Hero, InvResult } from './hero';
 import { generateItem } from './items';
 import { Rng } from './rng';
 import type { Item, Stats } from './types';
@@ -73,6 +73,9 @@ export interface BattleOptions {
   bonus?: Partial<Stats>;
 }
 
+/** Share of max HP and MP you recover on the stairs between floors when you keep climbing. */
+export const LANDING_REST = 0.3;
+
 export const WIDTH = 14;
 export const HEIGHT = 9;
 
@@ -87,19 +90,37 @@ export function hitChance(hit: number, dodge: number): number {
   return Math.min(0.99, Math.max(0.05, p));
 }
 
-function enemyStats(type: EnemyType, floor: number): { stats: Stats; hp: number; range: number; move: number } {
-  const f = floor;
-  const s: Stats = { ...ZERO_STATS, hit: 0.85, crit: 0.03, def: Math.round(1.5 * f), dodge: 5 + f };
-  switch (type) {
-    case 'gloop':
-      return { stats: { ...s, dmg: Math.round(2 + 1.9 * f) }, hp: 8 + 5 * f, range: 1, move: 3 };
-    case 'needler':
-      return { stats: { ...s, dmg: Math.round(2 + 1.6 * f), dodge: 10 + 2 * f }, hp: 6 + 3.5 * f, range: 4, move: 3 };
-    case 'brute':
-      return { stats: { ...s, dmg: Math.round(3 + 2.5 * f), def: Math.round(3 * f) }, hp: 14 + 8 * f, range: 1, move: 2 };
-    case 'bellWarden':
-      return { stats: { ...s, dmg: Math.round(3 + 2.4 * f), def: Math.round(2 * f), crit: 0.05 }, hp: 30 + 18 * f, range: 1, move: 2 };
-  }
+/**
+ * The hero we tune each floor against. Early floors assume a half-filled kit of armor (starter gear on floor 1),
+ * rising to a full set of that floor's gear by floor 4. Everyone has a weapon from the start.
+ */
+export function referenceHero(floor: number): { hp: number; def: number; dmg: number } {
+  const kit = Math.min(1, 0.5 + 0.17 * (floor - 1));
+  return { hp: (72 + 18 * floor) * kit, def: (40 + 7.4 * floor) * kit, dmg: 8 + 3.7 * floor };
+}
+
+/** Tuning knobs, per enemy type: share of the reference hero's HP per hit, and hits to kill it. */
+export const ENEMY_TUNING: Record<EnemyType, { hitShare: number; hitsToKill: number; range: number; move: number; defShare: number }> = {
+  gloop: { hitShare: 0.07, hitsToKill: 3, range: 1, move: 4, defShare: 0.2 },
+  needler: { hitShare: 0.04, hitsToKill: 2, range: 4, move: 3, defShare: 0.1 },
+  brute: { hitShare: 0.08, hitsToKill: 5, range: 1, move: 3, defShare: 0.5 },
+  bellWarden: { hitShare: 0.09, hitsToKill: 10, range: 1, move: 3, defShare: 0.4 },
+};
+
+/** How much weaker a floor's enemies are for each level the hero is above it. */
+export const BELOW_LEVEL_DAMAGE = 0.45;
+export const BELOW_LEVEL_HP = 0.7;
+
+export function enemyStats(type: EnemyType, floor: number, heroLvl = floor): { stats: Stats; hp: number; range: number; move: number } {
+  const t = ENEMY_TUNING[type];
+  const ref = referenceHero(floor);
+  const gap = Math.max(0, heroLvl - floor);
+  const def = Math.round(ref.def * t.defShare * 0.5);
+  // Raw damage that lands as hitShare of the reference HP after the reference Defense.
+  const dmg = Math.max(1, Math.round(t.hitShare * ref.hp * ((100 + ref.def) / 100) * Math.pow(BELOW_LEVEL_DAMAGE, gap)));
+  const hp = Math.max(4, Math.round(t.hitsToKill * mitigate(ref.dmg, def) * Math.pow(BELOW_LEVEL_HP, gap)));
+  const stats: Stats = { ...ZERO_STATS, hit: 0.85, crit: type === 'bellWarden' ? 0.05 : 0.03, def, dmg, dodge: (type === 'needler' ? 10 : 5) + floor };
+  return { stats, hp, range: t.range, move: t.move };
 }
 
 export class Battle {
@@ -133,8 +154,8 @@ export class Battle {
     this.units = [this.makeHeroUnit(layout.start)];
     if (opts.carry) {
       const hu = this.units[0];
-      hu.hp = Math.max(1, Math.min(hu.maxHp, opts.carry.hp));
-      hu.mp = Math.max(0, Math.min(hu.maxMp, opts.carry.mp));
+      hu.hp = Math.max(1, Math.min(hu.maxHp, Math.round(opts.carry.hp + hu.maxHp * LANDING_REST)));
+      hu.mp = Math.max(0, Math.min(hu.maxMp, Math.round(opts.carry.mp + hu.maxMp * LANDING_REST)));
     }
     for (const e of layout.enemies) this.units.push(this.makeEnemy(e.type, e.x, e.y, e.id));
     const manaBonus = this.heroItemEffects().reduce((n, e) => (e.kind === 'manaOnFloorEntrance' ? n + e.amount : n), 0);
@@ -158,7 +179,7 @@ export class Battle {
   }
 
   private makeEnemy(type: EnemyType, x: number, y: number, id: string): Unit {
-    const e = enemyStats(type, this.floor);
+    const e = enemyStats(type, this.floor, heroLevel(this.hero));
     return {
       id, kind: 'enemy', name: ENEMY_NAMES[type], enemyType: type, isBoss: type === 'bellWarden', x, y,
       hp: e.hp, maxHp: e.hp, mp: 0, maxMp: 0, stats: e.stats, range: e.range, moveTiles: e.move,
@@ -304,7 +325,7 @@ export class Battle {
         this.heal(h, Math.round(h.maxHp * 0.3), 'Second Wind');
         break;
       case 'lightLance':
-        this.strike(h, enemy!, wd + mag, { label: 'casts Light Lance at' });
+        this.strike(h, enemy!, Math.round(wd * 0.75) + mag, { label: 'casts Light Lance at' });
         break;
       case 'dazzle':
         enemy!.statuses.slow = 2;
@@ -312,7 +333,7 @@ export class Battle {
         this.push({ kind: 'info', targetId: enemy!.id, text: `${enemy!.name} is dazzled.` });
         break;
       case 'mend':
-        this.heal(h, wd + 2 * mag, 'Mend');
+        this.heal(h, wd + mag, 'Mend');
         break;
       case 'flare': {
         const hits = this.enemies().filter((e) => dist(e, target!) <= 1);
@@ -323,6 +344,45 @@ export class Battle {
     }
     this.afterHeroAction();
     return true;
+  }
+
+  /** Gear can be swapped mid-climb. While enemies hunt you it takes your action; otherwise it's free. */
+  equipStatus(): { usable: boolean; costsAction: boolean; reason?: string } {
+    if (this.phase !== 'player') return { usable: false, costsAction: false, reason: 'Not your turn.' };
+    const costsAction = this.inCombat();
+    if (costsAction && this.heroActed) return { usable: false, costsAction, reason: 'You already acted this turn.' };
+    return { usable: true, costsAction };
+  }
+
+  heroEquip(itemId: string): InvResult {
+    const st = this.equipStatus();
+    if (!st.usable) return { ok: false, reason: st.reason ?? 'Not now.' };
+    const item = this.hero.inventory.find((i) => i.id === itemId);
+    const res = equip(this.hero, itemId);
+    if (!res.ok) return res;
+    this.refreshHeroStats();
+    this.push({ kind: 'info', unitId: 'hero', text: `You equip ${item?.name ?? 'an item'}.` });
+    if (st.costsAction) {
+      this.heroActed = true;
+      this.afterHeroAction();
+    }
+    return res;
+  }
+
+  /** Recomputes the hero's stats after a gear change. Gaining max HP or MP adds it; losing it caps you. */
+  private refreshHeroStats(): void {
+    const h = this.heroUnit();
+    const stats = totalStats(this.hero);
+    for (const [k, v] of Object.entries(this.bonus)) stats[k as keyof Stats] += v ?? 0;
+    const dHp = stats.hp - h.maxHp;
+    const dMp = stats.mp - h.maxMp;
+    h.stats = stats;
+    h.maxHp = stats.hp;
+    h.maxMp = stats.mp;
+    h.hp = Math.max(1, Math.min(h.maxHp, h.hp + Math.max(0, dHp)));
+    h.mp = Math.max(0, Math.min(h.maxMp, h.mp + Math.max(0, dMp)));
+    h.range = basicAttackRange(this.hero);
+    h.moveTiles = moveTiles(stats);
   }
 
   endTurn(): void {
@@ -436,12 +496,23 @@ export class Battle {
     if (this.heroMoved && this.heroActed) this.runEnemyPhase();
   }
 
+  /** Enemies notice you within 4 tiles (the boss within 3), and a noticed enemy alerts others within 2 of it. */
   private updateAwake(): void {
+    if (this.bossDefeated) return;
     const h = this.heroUnit();
     for (const e of this.enemies()) {
-      if (!e.awake && !this.bossDefeated && dist(h, e) <= (e.isBoss ? 3 : 4)) {
+      if (!e.awake && dist(h, e) <= (e.isBoss ? 3 : 4)) {
         e.awake = true;
         this.push({ kind: 'info', unitId: e.id, text: `${e.name} notices you.` });
+      }
+    }
+    // Enemies standing right next to a noticed one are alerted too (no chain reactions).
+    const awake = this.enemies().filter((e) => e.awake);
+    for (const e of this.enemies()) {
+      if (e.awake || e.isBoss) continue;
+      if (awake.some((a) => dist(a, e) <= 2)) {
+        e.awake = true;
+        this.push({ kind: 'info', unitId: e.id, text: `${e.name} is alerted.` });
       }
     }
   }
@@ -616,7 +687,7 @@ export function generateLayout(floor: number, rng: Rng): Layout {
     const boss = place(WIDTH - 3, WIDTH - 1);
     if (!boss) continue;
     const enemies: Layout['enemies'] = [{ type: 'bellWarden', ...boss, id: 'boss' }];
-    const count = Math.min(5, 3 + Math.floor(floor / 5));
+    const count = Math.min(5, 4 + Math.floor(floor / 10));
     const pool: EnemyType[] = floor >= 3 ? ['gloop', 'needler', 'brute'] : ['gloop', 'needler'];
     let ok = true;
     for (let i = 0; i < count; i++) {
