@@ -94,6 +94,8 @@ export function upkeep(level: number): number {
 
 /** Value left over after upkeep needed to reach a level: 300 x level squared. */
 export function levelCost(level: number): number {
+  // Level 2 comes quickly, in about a week of steady climbing; after that, 300 x level squared.
+  if (level === 2) return 500;
   return 300 * level * level;
 }
 
@@ -132,6 +134,8 @@ export class World {
   /** People going into the tower with you today (ids, the player first). */
   party: string[] = [];
   climbedToday = false;
+  /** Everyone who went up with you today (they don't climb again alone). */
+  climbedWith: string[] = [];
   ateToday: MealId | null = null;
   battle: Battle | null = null;
   trip: Trip | null = null;
@@ -264,6 +268,11 @@ export class World {
     if (present || m.big) for (const f of m.facts ?? []) this.note(f.who, f.text);
   }
 
+  /** Working hours: 7:00 to 17:00. */
+  atWork(p: Person): boolean {
+    return !!p.job && p.job !== 'hero' && !!p.workplace && this.time >= 7 * 60 && this.time + 60 <= 17 * 60;
+  }
+
   canAct(minutes: number): boolean {
     return this.phase === 'town' && this.time + minutes <= 24 * 60 - 1;
   }
@@ -287,6 +296,7 @@ export class World {
   helpWork(id: string): { lines: string[]; facts: string[] } {
     const p = this.person(id);
     if (!p.job || p.job === 'hero') return { lines: [`${p.name.split(' ')[0]} has no work for you to help with.`], facts: [] };
+    if (!this.atWork(p)) return { lines: [`${p.name.split(' ')[0]} isn't at work right now. Work runs from 7:00 to 17:00.`], facts: [] };
     if (!this.canAct(60)) return { lines: ['It is too late for that.'], facts: [] };
     this.spend(60);
     adjustFeeling(p, this.playerId, 4 + p.personality.diligence * 3);
@@ -455,6 +465,7 @@ export class World {
     this.trip = newTrip();
     this.tripHours = 0;
     this.climbedToday = true;
+    this.climbedWith = party.map((p) => p.id);
     this.phase = 'tower';
     const bonus = this.restBonus();
     const opts: HeroOptions[] = party.map(() => ({ bonus }));
@@ -515,7 +526,11 @@ export class World {
     if (b.phase === 'cleared' || b.phase === 'player') this.tripHours += floorHours(b.floor, this.partyLevel());
     else this.tripHours += floorHours(b.floor, this.partyLevel()) * 0.6;
     const climbers = this.partyPeople();
+    const cleared = b.phase === 'cleared';
     this.dropFallenFromParty(b);
+    // Climbing together builds bonds, more so after a good day.
+    const alive = climbers.filter((p) => !p.gone);
+    for (const a of alive) for (const c of alive) if (a !== c) adjustFeeling(a, c.id, cleared ? 8 : 4);
     this.battle = null;
     this.trip = null;
     // Tower time counts toward age instead of the hours that passed outside.
@@ -583,7 +598,7 @@ export class World {
     this.npcClimbsDone = true;
     this.climbReports = [];
     for (const p of this.heroes()) {
-      if (p.isPlayer || this.party.includes(p.id) || p.assignment !== 'climb' || !p.hero) continue;
+      if (p.isPlayer || this.party.includes(p.id) || this.climbedWith.includes(p.id) || p.assignment !== 'climb' || !p.hero) continue;
       this.climbReports.push(this.npcClimb(p));
     }
   }
@@ -761,6 +776,7 @@ export class World {
     this.day += 1;
     this.time = DAY_START;
     this.climbedToday = false;
+    this.climbedWith = [];
     this.ateToday = null;
     this.npcClimbsDone = false;
     this.party = [this.playerId];
@@ -1020,6 +1036,7 @@ export class World {
       journal: this.journal,
       moments: this.moments,
       climbedToday: this.climbedToday,
+      climbedWith: this.climbedWith,
       ateToday: this.ateToday,
       npcClimbsDone: this.npcClimbsDone,
       climbReports: this.climbReports,
@@ -1038,7 +1055,7 @@ export class World {
     w.rng = new Rng(d.rngState);
     Object.assign(w, {
       day: d.day, time: d.time, phase: d.phase, town: d.town, people: d.people, playerId: d.playerId, journal: d.journal,
-      moments: d.moments, climbedToday: d.climbedToday, ateToday: d.ateToday, npcClimbsDone: d.npcClimbsDone,
+      moments: d.moments, climbedToday: d.climbedToday, climbedWith: d.climbedWith ?? [], ateToday: d.ateToday, npcClimbsDone: d.npcClimbsDone,
       climbReports: d.climbReports, lastReport: d.lastReport, election: d.election, pendingChoice: d.pendingChoice,
       openingSeen: d.openingSeen, notices: d.notices,
     });

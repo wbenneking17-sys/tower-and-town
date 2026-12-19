@@ -49,6 +49,7 @@ it('balance', () => {
   for (const cls of ['bulwark', 'lumen'] as const) {
     log(`--- ${cls}`);
     scenario(`F1 starter gear (new hero)`, (s) => new Battle(newHero('A', cls), 1, s * 101));
+    scenario(`F2 starter gear (lvl 1)`, (s) => { const h = newHero('A', cls); h.highestCleared = 1; return new Battle(h, 2, s * 101); });
     for (const f of [2, 3, 5, 10, 20, 40]) {
       scenario(`F${f} frontier (lvl ${f - 1}, F${f - 1} gear)`, (s) => new Battle(geared(cls, f - 1, f - 1, s), f, s * 101));
       scenario(`F${f} par (lvl ${f}, F${f} gear)`, (s) => new Battle(geared(cls, f, f, s), f, s * 101));

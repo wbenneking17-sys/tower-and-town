@@ -3,6 +3,7 @@ import type { AbilityDef, Hero } from './core/hero';
 import { CLASSES, canEquip, equip, heroLevel, totalStats, unequip, discard } from './core/hero';
 import { describeEffect } from './core/items';
 import type { Battle } from './core/battle';
+import { enemyStats, mitigate } from './core/battle';
 import { smartTurn } from './core/autoplay';
 import type { Item } from './core/types';
 import { INVENTORY_SLOTS, SLOTS, SLOT_LABELS } from './core/types';
@@ -304,6 +305,8 @@ function finishTrip(b: Battle): void {
   const me = w.phase === 'town' ? w.player() : null;
   if (me?.hero) lines.push(`You are level ${heroLevel(me.hero)} with ${me.hero.inventory.length} items in your bag (Value ${bagValue(me.hero)}). Deposit what the town needs at the fountain.`);
   tripSummary = lines;
+  dialogue = [];
+  learned = [];
   selectedAbility = null;
   selectedIds.clear();
   saveWorld();
@@ -406,9 +409,11 @@ function renderOpening(): void {
       el('p', {}, `That someone is you. Your name is ${me.name}. You remember nothing before the light, but a menu hangs in your mind: you are a ${cls.name}. ${cls.blurb}`),
       el('p', {}, 'Brannoc, the town\'s only climbing hero, reaches you first. He helps you up and looks at you a long moment. "Good," he says. "I was getting tired of doing this alone."'),
       el('p', { class: 'muted' }, 'Everyone here starts at level 1 and can wear level 1 gear. After that, your level is the highest floor you have cleared.'),
+      el('p', {}, '"Come up with me today," he says. "Floor 1 is where everyone starts. Stay behind me, and if it goes wrong, run for the blue orb."'),
       button('Get up', () => {
         w.openingSeen = true;
         selected = { kind: 'person', id: 'brannoc' };
+        if (w.invite('brannoc').ok) dialogue = ['Brannoc will climb with you today. Eat at the inn first if you can spare the coins, then climb from floor 1.'];
         saveWorld();
         render();
       }, { cls: 'primary' }),
@@ -776,7 +781,7 @@ function personPanel(w: World, p: Person): HTMLElement {
       learned = r.facts;
       saveWorld();
       render();
-    }, { cls: 'small', disabled: !w.canAct(60) || !p.job || p.job === 'hero', title: p.job && p.job !== 'hero' ? 'Working beside someone shows how good they are at it.' : 'No work to help with.' }),
+    }, { cls: 'small', disabled: !w.canAct(60) || !w.atWork(p), title: !p.job || p.job === 'hero' ? 'No work to help with.' : w.atWork(p) ? 'Working beside someone shows how good they are at it.' : 'Work runs from 7:00 to 17:00.' }),
     button('Give 5 coins', () => {
       dialogue = [w.gift(p.id, { coins: 5 })];
       learned = [];
@@ -880,6 +885,8 @@ function todayPanel(w: World): HTMLElement {
     message = '';
     tripSummary = [];
     overlay = null;
+    dialogue = [];
+    learned = [];
     w.enterTower();
     saveWorld();
     render();
@@ -947,6 +954,20 @@ function battleBag(b: Battle): HTMLElement {
   return box;
 }
 
+/** How hard the next floor's gloops would hit each living hero, so nobody walks up blind. */
+function doorWarning(b: Battle): HTMLElement {
+  const raw = enemyStats('gloop', b.floor + 1).stats.dmg;
+  const parts = b.livingHeroes().map((u) => {
+    const hit = mitigate(raw, u.stats.def);
+    const share = hit / Math.max(1, u.maxHp);
+    return { name: b.heroOf(u).name.split(' ')[0], hit, share, hp: u.hp };
+  });
+  const worst = parts.sort((a, c) => c.share - a.share)[0];
+  const text = `On floor ${b.floor + 1}, a gloop hits ${parts.map((x) => `${x.name} for about ${x.hit}`).join(', ')}.`;
+  const danger = worst && (worst.share >= 0.2 || worst.hit * 3 >= worst.hp);
+  return el('div', { class: danger ? 'warn' : 'tiny', style: 'flex-basis:100%' }, danger ? `${text} ${worst.name} would not last long. Equip what you found, or go home.` : text);
+}
+
 function renderBattle(): void {
   const w = world!;
   const b = w.battle!;
@@ -1004,6 +1025,7 @@ function renderBattle(): void {
   } else if (b.phase === 'cleared') {
     controls.append(
       button('Leave the tower with everything', () => { finishTrip(b); render(); }, { cls: 'primary' }),
+      doorWarning(b),
       button(`Take the door to floor ${b.floor + 1}`, () => {
         selectedAbility = null;
         message = '';

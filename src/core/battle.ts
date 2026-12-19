@@ -142,7 +142,8 @@ export function hitChance(hit: number, dodge: number): number {
  * rising to a full set of that floor's gear by floor 4. Everyone has a weapon from the start.
  */
 export function referenceHero(floor: number): { hp: number; def: number; dmg: number } {
-  const kit = floor === 1 ? 0.5 : 1;
+  // Floor 1 assumes starter gear; floors 2 and 3 ease up to a full kit of the floor's gear.
+  const kit = floor === 1 ? 0.5 : floor === 2 ? 0.7 : floor === 3 ? 0.85 : 1;
   return { hp: (72 + 18 * floor) * kit, def: (40 + 7.4 * floor) * kit, dmg: 8 + 3.7 * floor };
 }
 
@@ -740,8 +741,8 @@ export class Battle {
   }
 
   /**
-   * Who an enemy goes after. Gloops and brutes: whoever is closest. Needlers: the least armored hero
-   * they can reach and shoot this turn. The boss: whoever hit it last.
+   * Who an enemy goes after. Brutes: whoever is closest. Gloops and needlers: the least armored hero
+   * they can reach this turn. The boss: whoever hit it last.
    */
   targetFor(e: Unit): Unit | undefined {
     const heroes = this.livingHeroes();
@@ -750,7 +751,7 @@ export class Battle {
       const h = heroes.find((u) => u.id === e.lastHitBy);
       if (h) return h;
     }
-    if (e.enemyType === 'needler') {
+    if (e.enemyType === 'needler' || e.enemyType === 'gloop') {
       const reach = e.moveTiles + e.range;
       const inReach = heroes.filter((h) => dist(e, h) <= reach);
       if (inReach.length) return inReach.sort((a, b) => a.stats.def - b.stats.def || dist(e, a) - dist(e, b))[0];

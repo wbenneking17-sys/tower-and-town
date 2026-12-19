@@ -39,7 +39,8 @@ describe('Larkspan Ford at the start', () => {
 describe('town numbers', () => {
   it('upkeep, level cost and hero needs', () => {
     expect(upkeep(1)).toBe(100);
-    expect(levelCost(2)).toBe(1200);
+    expect(levelCost(2)).toBe(500);
+    expect(levelCost(3)).toBe(2700);
     expect(heroesNeeded(2)).toBe(3);
     expect(heroRoom(0)).toBe(2);
     expect(heroRoom(10)).toBe(22);
@@ -73,6 +74,8 @@ describe('a day in town', () => {
 
   it('helping at work reveals how well someone does their job', () => {
     const w = make();
+    expect(w.helpWork('sefa').facts).toEqual([]); // 6:00, not at work yet
+    w.time = 9 * 60;
     const r = w.helpWork('sefa');
     expect(r.facts.some((f) => f.includes('Struggling as flax farmer'))).toBe(true);
     expect((w.journal.sefa ?? []).length).toBeGreaterThan(0);
@@ -94,7 +97,7 @@ describe('a day in town', () => {
 
   it('an empty fountain drops the town a level, its newest buildings and their jobs', () => {
     const w = make();
-    w.town.reserve = 1200 + 100;
+    w.town.reserve = 500 + 100;
     w.setAssignment('brannoc', 'rest');
     w.endDay();
     expect(w.town.level).toBe(2);
@@ -178,5 +181,17 @@ describe('the tower from town', () => {
     expect(w2.people.length).toBe(w.people.length);
     expect(w2.town.reserve).toBe(w.town.reserve);
     expect(JSON.stringify(w2.toSave())).toBe(JSON.stringify(w.toSave()));
+  });
+
+  it('a hero who climbed with you does not climb again alone, and climbing together builds a bond', () => {
+    const w = make();
+    w.invite('brannoc');
+    const before = w.person('brannoc').feelings[w.playerId] ?? 0;
+    const b = w.enterTower();
+    for (const e of b.enemies()) e.hp = 0;
+    b.phase = 'cleared';
+    w.exitTower();
+    expect(w.climbReports.some((r) => r.who === 'brannoc')).toBe(false);
+    expect(w.person('brannoc').feelings[w.playerId]).toBeGreaterThan(before);
   });
 });
