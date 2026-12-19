@@ -5,7 +5,7 @@ import { describeEffect } from './core/items';
 import { Game } from './core/game';
 import type { Item } from './core/types';
 import { INVENTORY_SLOTS, SLOTS, SLOT_LABELS } from './core/types';
-import { BattleScene, VIEW_H, VIEW_W } from './game/BattleScene';
+import { BattleScene, VIEW_H, VIEW_W, snapshot } from './game/BattleScene';
 
 const side = document.getElementById('side')!;
 const screen = document.getElementById('screen')!;
@@ -107,10 +107,26 @@ function withTooltip(node: HTMLElement, item: Item): HTMLElement {
 
 // ---------- input ----------
 
+/** Runs a battle action, then replays what happened step by step before updating the panel. */
+function act(fn: () => void): void {
+  const b = game?.battle;
+  if (!b || scene.isPlaying()) return;
+  const before = snapshot(b);
+  const start = b.log.length;
+  fn();
+  const events = b.log.slice(start);
+  renderBattleBusy();
+  scene.play(events, before, afterBattleAction);
+}
+
 function onTile(x: number, y: number): void {
   const b = game?.battle;
-  if (!b || b.phase !== 'player') return;
+  if (!b || b.phase !== 'player' || scene.isPlaying()) return;
   message = '';
+  act(() => tileAction(b, x, y));
+}
+
+function tileAction(b: NonNullable<Game['battle']>, x: number, y: number): void {
   if (selectedAbility) {
     const ok = b.useAbility(selectedAbility.id, { x, y });
     if (!ok) message = selectedAbility.target === 'enemy' ? 'Pick an enemy in range.' : 'Pick a tile in range.';
@@ -126,7 +142,6 @@ function onTile(x: number, y: number): void {
       message = 'You already moved this turn.';
     }
   }
-  afterBattleAction();
 }
 
 function onAbility(a: AbilityDef): void {
@@ -135,8 +150,7 @@ function onAbility(a: AbilityDef): void {
   message = '';
   if (a.target === 'self') {
     selectedAbility = null;
-    b.useAbility(a.id);
-    afterBattleAction();
+    act(() => b.useAbility(a.id));
     return;
   }
   selectedAbility = selectedAbility?.id === a.id ? null : a;
@@ -158,7 +172,7 @@ document.addEventListener('keydown', (e) => {
   const b = game?.battle;
   if (!b || b.phase !== 'player') return;
   if (e.key === 'Escape') { selectedAbility = null; render(); }
-  if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); selectedAbility = null; b.endTurn(); afterBattleAction(); }
+  if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); selectedAbility = null; act(() => b.endTurn()); }
   const n = Number(e.key);
   if (n >= 1 && n <= 4) {
     const a = b.abilities()[n - 1];
@@ -329,6 +343,11 @@ function statBlock(s: ReturnType<typeof totalStats>): HTMLElement {
   return grid;
 }
 
+/** While a turn replays: same panel, buttons off. */
+function renderBattleBusy(): void {
+  for (const btn of side.querySelectorAll('button')) btn.disabled = true;
+}
+
 function renderBattle(): void {
   const g = game!;
   const b = g.battle!;
@@ -373,7 +392,7 @@ function renderBattle(): void {
     selectedAbility ? el('div', { style: 'font-size:13px;color:#e2b45a' }, `Choose a target for ${selectedAbility.name} (Esc to cancel).`) : '',
     abil,
     el('div', { class: 'row' },
-      button('End turn (Space)', () => { selectedAbility = null; b.endTurn(); afterBattleAction(); }, { disabled: b.phase !== 'player', cls: 'primary' }),
+      button('End turn (Space)', () => { selectedAbility = null; act(() => b.endTurn()); }, { disabled: b.phase !== 'player', cls: 'primary' }),
       button(b.bossDefeated ? 'Exit the tower' : 'Leave early', () => { b.leave(); afterBattleAction(); }, {
         disabled: !b.canLeave(),
         title: b.canLeave() ? (b.bossDefeated ? 'Head home with your loot.' : 'Keep your loot, but this floor resets.') : "You can't leave while enemies are hunting you.",

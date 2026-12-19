@@ -1,10 +1,22 @@
 import Phaser from 'phaser';
-import type { Battle } from '../core/battle';
+import type { Battle, BattleEvent } from '../core/battle';
 import { HEIGHT, WIDTH, dist } from '../core/battle';
 
 export const TILE = 56;
 export const VIEW_W = WIDTH * TILE;
 export const VIEW_H = HEIGHT * TILE;
+
+export interface UnitSnap {
+  x: number;
+  y: number;
+  hp: number;
+}
+
+export type Snapshot = Map<string, UnitSnap>;
+
+export function snapshot(b: Battle): Snapshot {
+  return new Map(b.units.map((u) => [u.id, { x: u.x, y: u.y, hp: u.hp }]));
+}
 
 export interface SceneHooks {
   getBattle(): Battle | null;
@@ -27,6 +39,113 @@ export class BattleScene extends Phaser.Scene {
   private hover: { x: number; y: number } | null = null;
   private seenLog = 0;
   private lastBattle: Battle | null = null;
+  /** While replaying a turn: where each unit is drawn, and the current step's highlights. */
+  private display: Snapshot | null = null;
+  private actorId: string | null = null;
+  private strikeLine: { from: string; to: string; color: number } | null = null;
+  private moveTrail: { from: { x: number; y: number }; to: { x: number; y: number } } | null = null;
+  private banner: { text: string; color: string } | null = null;
+  private queue: BattleEvent[] = [];
+  private onPlayed: (() => void) | null = null;
+
+  isPlaying(): boolean {
+    return this.display !== null;
+  }
+
+  /** Replays new log events one at a time, starting from a snapshot taken before the action. */
+  play(events: BattleEvent[], before: Snapshot, done: () => void): void {
+    const b = this.hooks.getBattle();
+    if (!b || !events.some((e) => e.kind !== 'info' && e.kind !== 'loot')) {
+      this.seenLog = b?.log.length ?? 0;
+      done();
+      return;
+    }
+    this.display = before;
+    this.queue = [...events];
+    this.onPlayed = done;
+    this.seenLog = b.log.length; // numbers are shown step by step instead
+    this.step();
+  }
+
+  private step(): void {
+    const b = this.hooks.getBattle();
+    const e = this.queue.shift();
+    this.actorId = null;
+    this.strikeLine = null;
+    this.moveTrail = null;
+    if (!e || !b || !this.display) {
+      this.display = null;
+      this.banner = null;
+      this.refresh();
+      const cb = this.onPlayed;
+      this.onPlayed = null;
+      cb?.();
+      return;
+    }
+    const isHero = e.unitId === 'hero';
+    let wait = 0;
+    switch (e.kind) {
+      case 'phase':
+        this.banner = e.side === 'enemy' ? { text: 'Enemy turn', color: '#ff8a80' } : { text: 'Your turn', color: '#e2b45a' };
+        wait = 650;
+        break;
+      case 'move': {
+        const snap = e.unitId ? this.display.get(e.unitId) : undefined;
+        if (snap && e.to) {
+          this.moveTrail = { from: { x: snap.x, y: snap.y }, to: e.to };
+          snap.x = e.to.x;
+          snap.y = e.to.y;
+        }
+        this.actorId = e.unitId ?? null;
+        wait = isHero ? 120 : 380;
+        break;
+      }
+      case 'attack':
+      case 'miss': {
+        this.actorId = e.unitId ?? null;
+        if (e.unitId && e.targetId) {
+          this.strikeLine = { from: e.unitId, to: e.targetId, color: e.kind === 'miss' ? 0x9a9da8 : isHero ? 0xffffff : 0xff5a3c };
+        }
+        const t = e.targetId ? this.display.get(e.targetId) : undefined;
+        if (t && e.kind === 'attack') t.hp = Math.max(0, t.hp - (e.amount ?? 0));
+        if (t) this.floatAt(t.x, t.y, e.kind === 'miss' ? 'miss' : `-${e.amount}`, e.kind === 'miss' ? '#9a9da8' : e.targetId === 'hero' ? '#ff8a80' : '#ffffff');
+        wait = isHero ? 320 : 520;
+        break;
+      }
+      case 'heal': {
+        const u = e.unitId ? this.display.get(e.unitId) : undefined;
+        if (u) {
+          const unit = b.units.find((x) => x.id === e.unitId);
+          u.hp = Math.min(unit?.maxHp ?? u.hp + (e.amount ?? 0), u.hp + (e.amount ?? 0));
+          this.floatAt(u.x, u.y, `+${e.amount}`, '#8be28f');
+        }
+        wait = 300;
+        break;
+      }
+      case 'death': {
+        const u = e.unitId ? this.display.get(e.unitId) : undefined;
+        if (u) u.hp = 0;
+        wait = 300;
+        break;
+      }
+      case 'telegraph':
+        this.actorId = e.unitId ?? null;
+        this.banner = { text: 'The bell is raised!', color: '#ff7b5c' };
+        wait = 700;
+        break;
+      default:
+        wait = 0;
+    }
+    this.refresh();
+    this.time.delayedCall(wait, () => this.step());
+  }
+
+  private floatAt(x: number, y: number, text: string, color: string): void {
+    const t = this.add.text(x * TILE + TILE / 2, y * TILE + 10, text, {
+      fontFamily: 'system-ui, sans-serif', fontSize: '17px', color, fontStyle: 'bold', stroke: '#000', strokeThickness: 3,
+    }).setOrigin(0.5, 1).setDepth(10);
+    this.tweens.add({ targets: t, y: t.y - 28, alpha: 0, duration: 900, delay: 250, onComplete: () => t.destroy() });
+  }
 
   constructor() {
     super('battle');
@@ -78,8 +197,8 @@ export class BattleScene extends Phaser.Scene {
 
     const hero = b.heroUnit();
     const sel = this.hooks.getSelectedAbility();
-    const reach = b.phase === 'player' && !b.heroMoved && !sel ? b.reachable() : new Map<string, number>();
-    const telegraph = new Set(b.telegraph.map((p) => `${p.x},${p.y}`));
+    const reach = b.phase === 'player' && !b.heroMoved && !sel && !this.display ? b.reachable() : new Map<string, number>();
+    const telegraph = new Set((this.display && !this.banner?.text.startsWith('The bell') ? [] : b.telegraph).map((p) => `${p.x},${p.y}`));
 
     // tiles
     for (let y = 0; y < HEIGHT; y++) {
@@ -114,10 +233,25 @@ export class BattleScene extends Phaser.Scene {
     }
 
     // units
-    for (const u of b.units) {
-      if (u.hp <= 0) continue;
+    const pos = (id: string) => {
+      const u = b.units.find((x) => x.id === id)!;
+      const d = this.display?.get(id);
+      return d ? { x: d.x, y: d.y, hp: d.hp } : { x: u.x, y: u.y, hp: u.hp };
+    };
+    if (this.moveTrail) {
+      const { from, to } = this.moveTrail;
+      g.lineStyle(3, 0xffffff, 0.35).lineBetween(from.x * TILE + TILE / 2, from.y * TILE + TILE / 2, to.x * TILE + TILE / 2, to.y * TILE + TILE / 2);
+    }
+    for (const unit of b.units) {
+      const p = pos(unit.id);
+      if (p.hp <= 0) continue;
+      const u = { ...unit, x: p.x, y: p.y, hp: p.hp };
       const cx = u.x * TILE + TILE / 2;
       const cy = u.y * TILE + TILE / 2;
+      if (this.actorId === u.id) {
+        g.fillStyle(0xffffff, 0.12).fillRect(u.x * TILE, u.y * TILE, TILE, TILE);
+        g.lineStyle(3, 0xffe08a, 1).strokeRect(u.x * TILE + 2, u.y * TILE + 2, TILE - 4, TILE - 4);
+      }
       if (u.kind === 'hero') {
         g.fillStyle(0xe2b45a, 1).fillCircle(cx, cy, 18);
         g.lineStyle(3, 0xfff3d0, 1).strokeCircle(cx, cy, 18);
@@ -138,8 +272,23 @@ export class BattleScene extends Phaser.Scene {
       g.fillStyle(u.kind === 'hero' ? 0x6fbf73 : 0xd0574f, 1).fillRect(u.x * TILE + 6, u.y * TILE + 4, w * (u.hp / u.maxHp), 5);
     }
 
+    if (this.strikeLine) {
+      const a = pos(this.strikeLine.from);
+      const t = pos(this.strikeLine.to);
+      const ax = a.x * TILE + TILE / 2, ay = a.y * TILE + TILE / 2, tx = t.x * TILE + TILE / 2, ty = t.y * TILE + TILE / 2;
+      g.lineStyle(4, this.strikeLine.color, 0.9).lineBetween(ax, ay, tx, ty);
+      g.fillStyle(this.strikeLine.color, 0.9).fillCircle(tx, ty, 6);
+    }
+
+    if (this.banner) {
+      g.fillStyle(0x000000, 0.7).fillRect(0, 0, VIEW_W, 34);
+      const t = this.add.text(VIEW_W / 2, 17, this.banner.text, { fontFamily: 'system-ui, sans-serif', fontSize: '20px', color: this.banner.color, fontStyle: 'bold' });
+      t.setOrigin(0.5, 0.5);
+      this.labels.push(t);
+    }
+
     // hover
-    if (this.hover) {
+    if (this.hover && !this.display) {
       const hx = this.hover.x * TILE;
       const hy = this.hover.y * TILE;
       g.lineStyle(2, 0xffffff, 0.6).strokeRect(hx + 1, hy + 1, TILE - 2, TILE - 2);

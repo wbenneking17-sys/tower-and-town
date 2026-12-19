@@ -48,7 +48,12 @@ export interface Chest {
 export type Phase = 'player' | 'lost' | 'left';
 
 export interface BattleEvent {
-  kind: 'attack' | 'miss' | 'heal' | 'move' | 'death' | 'info' | 'loot' | 'telegraph';
+  kind: 'attack' | 'miss' | 'heal' | 'move' | 'death' | 'info' | 'loot' | 'telegraph' | 'phase';
+  /** For moves: where the unit came from and went to. */
+  from?: Point;
+  to?: Point;
+  /** For phase events: whose turn starts. */
+  side?: 'enemy' | 'player';
   unitId?: string;
   targetId?: string;
   amount?: number;
@@ -218,10 +223,11 @@ export class Battle {
     const h = this.heroUnit();
     if (h.statuses.stun > 0) return false;
     if (!this.reachable(h).has(`${x},${y}`)) return false;
+    const from = { x: h.x, y: h.y };
     h.x = x;
     h.y = y;
     this.heroMoved = true;
-    this.push({ kind: 'move', unitId: h.id, text: '' });
+    this.push({ kind: 'move', unitId: h.id, from, to: { x, y }, text: '' });
     this.updateAwake();
     this.tryOpenChest();
     this.autoEnd();
@@ -426,6 +432,8 @@ export class Battle {
 
   private runEnemyPhase(): void {
     const h = this.heroUnit();
+    const enemyTurn = this.enemies().some((e) => e.awake);
+    if (enemyTurn) this.push({ kind: 'phase', side: 'enemy', text: 'Enemy turn' });
     for (const e of this.enemies()) {
       if (this.phase !== 'player') break;
       if (!e.awake) continue;
@@ -441,6 +449,7 @@ export class Battle {
     if (this.phase !== 'player') return;
     // start of the hero's next turn
     this.turn += 1;
+    if (enemyTurn) this.push({ kind: 'phase', side: 'player', text: `Your turn (turn ${this.turn})` });
     this.heroMoved = false;
     this.heroActed = false;
     h.statuses.brace = false;
@@ -493,9 +502,10 @@ export class Battle {
     const steps = Math.min(maxSteps, path.length);
     const dest = path[steps - 1];
     if (dest) {
+      const from = { x: u.x, y: u.y };
       u.x = dest.x;
       u.y = dest.y;
-      this.push({ kind: 'move', unitId: u.id, text: '' });
+      this.push({ kind: 'move', unitId: u.id, from, to: { x: dest.x, y: dest.y }, text: '' });
     }
   }
 
