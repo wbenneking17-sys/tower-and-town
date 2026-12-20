@@ -164,3 +164,12 @@ select { background: #111318; color: var(--text); border: 1px solid var(--line);
 .slime-end { position: absolute; top: 1px; font-size: 11px; color: #f0e8ff; text-shadow: 0 1px 2px #000; }
 .slime-end.left { left: 6px; }
 .slime-end.right { right: 6px; }
+
+/* Sound controls, top-right of the map. */
+#sound { position: absolute; top: 8px; right: 8px; z-index: 5; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+#sound .sound-icon { width: 34px; height: 34px; padding: 0; text-align: center; font-size: 16px; line-height: 1; background: rgba(30, 33, 41, 0.85); }
+#sound .sound-panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 8px; width: 190px; }
+#sound .sound-panel[hidden] { display: none; }
+#sound .sound-row { display: grid; grid-template-columns: 52px 1fr; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+#sound .sound-row input { width: 100%; accent-color: var(--gold); }
+#sound .sound-panel button { text-align: center; }

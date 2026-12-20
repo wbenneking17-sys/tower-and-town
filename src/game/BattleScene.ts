@@ -1,6 +1,7 @@
 import Phaser from 'phaser';
 import type { Battle, BattleEvent } from '../core/battle';
 import { HEIGHT, WIDTH, bandOf, dist } from '../core/battle';
+import { fightSound } from '../audio';
 
 export const TILE = 56;
 export const VIEW_W = WIDTH * TILE;
@@ -75,6 +76,8 @@ export class BattleScene extends Phaser.Scene {
   play(events: BattleEvent[], before: Snapshot, done: () => void): void {
     const b = this.hooks.getBattle();
     if (!b || !events.some((e) => e.kind !== 'info' && e.kind !== 'loot')) {
+      // Nothing to animate, but picking things up and stepping on traps still make a sound.
+      for (const e of events) if (fightSound(e)) break;
       this.seenLog = b?.log.length ?? 0;
       done();
       return;
@@ -102,6 +105,8 @@ export class BattleScene extends Phaser.Scene {
       return;
     }
     const isHero = !!e.unitId?.startsWith('hero');
+    const where = this.display.get(e.targetId ?? e.unitId ?? '');
+    fightSound(e, where ? (where.x / Math.max(1, WIDTH - 1)) * 2 - 1 : 0);
     let wait = 0;
     switch (e.kind) {
       case 'phase':
