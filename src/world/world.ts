@@ -30,7 +30,7 @@ export const OUTSIDE_HOURS = 9;
 /** A new town can't lose a level to a dry fountain in its first week. */
 export const GRACE_DAYS = 7;
 
-export type WorldPhase = 'town' | 'tower' | 'chooseHero' | 'noHeroes';
+export type WorldPhase = 'town' | 'tower' | 'chooseHero' | 'noHeroes' | 'fallen';
 
 export interface TownState {
   name: string;
@@ -72,7 +72,53 @@ export interface Threat {
   /** Small enough for townsfolk guards to handle alone. */
   weak: boolean;
   beasts: boolean;
+  /** A real wave from the corrupted tower (town level 4 and up). */
+  wave?: boolean;
+  /** Foes the town's own guards cut down before the fight. */
+  thinned?: number;
+  difficulty?: number;
 }
+
+/** The corrupted tower a few hours from town. */
+export interface CorruptTower {
+  name: string;
+  hours: number;
+  /** Days of growth. Young under 30, middle-aged under 60, old after. */
+  age: number;
+  lastRaidDay: number;
+  /** Waves in a row that got through. Each makes the next bigger. */
+  stacked: number;
+  nextWaveDay: number | null;
+  lastWaveDay: number | null;
+  /** After its heart falls: the last day you can deposit to cleanse it. */
+  exposedUntil: number;
+  cleansePaid: number;
+  cleansed: boolean;
+}
+
+/** A heart grown over the town's own fountain. */
+export interface FountainHeart { due: number; down: boolean; paid: number; need: number }
+
+export const TOWER_STAGES = ['young', 'middle-aged', 'old'] as const;
+export function towerStage(age: number): number {
+  return age < 30 ? 0 : age < 60 ? 1 : 2;
+}
+/** The floor a corrupted tower's troops fight like. */
+export function towerFloor(age: number): number {
+  return 4 + Math.floor(age / 6);
+}
+/** Corruption ignores towns below this level; from here on, real waves come. */
+export const WAVE_LEVEL = 4;
+export function cleanseNeed(age: number): number {
+  return 1500 + 500 * towerStage(age);
+}
+/** The aura near a corrupted tower: stronger at its heart and as it ages. */
+export function auraFor(age: number, atHeart: boolean): { drain: number; slow: number } {
+  const st = towerStage(age);
+  return { drain: (0.02 + 0.01 * st) * (atHeart ? 1 : 0.5), slow: atHeart ? (st >= 2 ? 2 : 1) : st >= 1 ? 1 : 0 };
+}
+export const WAVE_DIFFICULTY = 0.85;
+export const HEART_DAYS = 7;
 
 /** Night threats are far gentler than a tower floor. */
 export const NIGHT_DIFFICULTY = 0.6;
@@ -116,6 +162,10 @@ export const BESTIARY: Record<string, string> = {
   shardling: 'Shardling: cracks into two quick shards when it dies. Have something left for them.',
   shard: 'Shard: a fast, fragile piece of a shardling.',
   lanternmoth: 'Lanternmoth: mends other monsters instead of attacking whenever one is hurt. Kill it first.',
+  husk: 'Corrupted husk: the corruption\'s foot soldier. Drops nothing.',
+  skulker: 'Skulker: quick and slippery. In a wave, skulkers slip past the palisade guards to sabotage a building.',
+  behemoth: 'Behemoth: what old corrupted towers send. Slow, huge and hits very hard.',
+  heart: 'Corruption heart: rooted in place. Lashes out from 3 tiles and tears husks free every third turn.',
   broodmother: 'Broodmother (boss, floors 5 to 9): swells, then births grubs every fourth turn. Kill the grubs or rush her.',
   grub: 'Grub: a weak hatchling of the Broodmother. Drops nothing.',
   ramhorn: 'Ramhorn (boss, floors 10 to 14): lowers its horns along a marked line, then charges down it for double damage. Step aside.',
@@ -253,9 +303,13 @@ export class World {
   /** The NPC hero who took guard duty today on their own. */
   guardDuty: string | null = null;
   /** Tonight's threat, once rolled, and how your own watch went. */
-  night: { threat: Threat | null; watch?: 'quiet' | 'repelled' | 'fled' | 'lost' } | null = null;
+  night: { threat: Threat | null; watch?: 'quiet' | 'repelled' | 'fled' | 'lost'; with?: string[] } | null = null;
   /** You are fighting tonight's threat yourself. */
   watching = false;
+  corrupt: CorruptTower = { name: 'the Greyfen Spire', hours: 4, age: 10, lastRaidDay: 0, stacked: 0, nextWaveDay: null, lastWaveDay: null, exposedUntil: 0, cleansePaid: 0, cleansed: false };
+  heart: FountainHeart | null = null;
+  /** A fight away from the tower floors: raiding the corrupted tower, or the heart over our fountain. */
+  raid: 'outskirts' | 'heart' | 'fountainHeart' | null = null;
 
   private constructor(seed: number) {
     this.seed = seed >>> 0;
@@ -578,6 +632,7 @@ export class World {
   /** How good the best worker of a job at a building is (0..1), or null if no one works it. */
   workerSkill(defId: string, ...jobs: JobId[]): number | null {
     if (!this.hasBuilding(defId)) return null;
+    if ((this.building(defId)?.damaged ?? 0) > 0) return null;
     const ws = this.living().filter((p) => p.workplace === defId && p.job && jobs.includes(p.job));
     if (!ws.length) return null;
     return Math.max(...ws.map((p) => p.proficiency[p.job!]));
@@ -923,6 +978,7 @@ export class World {
     const b = this.battle;
     if (!b) return;
     if (this.watching) return this.endWatch(b);
+    if (this.raid) this.endRaid(b);
     if (b.phase === 'cleared' || b.phase === 'player') this.tripHours += floorHours(b.floor, this.partyLevel());
     else this.tripHours += floorHours(b.floor, this.partyLevel()) * 0.6;
     const climbers = this.partyPeople();
@@ -1002,7 +1058,8 @@ export class World {
     this.phase = 'town';
     const old = this.player();
     old.isPlayer = false;
-    for (let i = 0; i < 7; i++) this.endDay();
+    for (let i = 0; i < 7 && this.phase === 'town'; i++) this.endDay();
+    if ((this.phase as WorldPhase) === 'fallen') return;
     const p = this.spawnHero(name, gender, true);
     for (const o of this.living()) o.feelings[p.id] = Math.round(o.personality.warmth * 10);
     this.people.push(p);
@@ -1057,15 +1114,46 @@ export class World {
     const beasts = this.rng.chance(0.25);
     // The longer the town goes unguarded, the bolder the things outside get.
     const count = 2 + Math.floor(L / 3) + (this.rng.chance(0.3) ? 1 : 0) + Math.min(3, Math.floor(this.nightsUnguarded / 2));
-    const pool: EnemyType[] = L >= 5 ? ['gloop', 'needler', 'brute', 'shardling', 'lanternmoth'] : L >= 3 ? ['gloop', 'needler', 'brute'] : ['gloop', 'needler'];
+    const pool: EnemyType[] = towerStage(this.corrupt.age) >= 1 ? ['husk', 'husk', 'skulker'] : ['husk'];
     const enemies: EnemyType[] = [];
     for (let i = 0; i < count; i++) enemies.push(beasts && i < Math.max(1, Math.floor(count / 2)) ? 'tusker' : this.rng.pick(pool));
     return { enemies, floor: L, weak: count <= 2 && !beasts, beasts };
   }
 
+  /** What comes tonight: from level 4 a wave on its usual cadence (never announced, and never quite safe), otherwise strays. */
+  tonightThreat(): Threat | null {
+    const c = this.corrupt;
+    if (c.cleansed) return this.rng.chance(1 / 3) ? this.rollThreat() : null;
+    if (this.town.level >= WAVE_LEVEL) {
+      if (c.nextWaveDay === null) c.nextWaveDay = this.day + this.rng.int(8, 12);
+      if (this.day >= c.nextWaveDay || this.rng.chance(0.04)) return this.makeWave();
+    }
+    return this.rollThreat();
+  }
+
+  /** A wave from the corrupted tower, sized by its age, the town's level and the waves that got through before. */
+  makeWave(): Threat {
+    const c = this.corrupt;
+    const st = towerStage(c.age);
+    let count = Math.min(10, 4 + st + 2 * c.stacked + Math.floor(this.town.level / 4));
+    const enemies: EnemyType[] = [];
+    let behemoths = 0;
+    for (let i = 0; i < count; i++) {
+      if (st >= 2 && behemoths < 2 && this.rng.chance(0.2)) { enemies.push('behemoth'); behemoths++; continue; }
+      enemies.push(st >= 1 && this.rng.chance(0.3) ? 'skulker' : 'husk');
+    }
+    // The palisade guards cut some down before anyone else arrives. Skulkers slip past them.
+    const thin = Math.max(0, Math.min(count - 2, Math.round(this.townGuardPower() * 1.5)));
+    let thinned = 0;
+    for (let i = enemies.length - 1; i >= 0 && thinned < thin; i--) if (enemies[i] !== 'skulker') { enemies.splice(i, 1); thinned++; }
+    count = enemies.length;
+    return { enemies, floor: towerFloor(c.age), weak: false, beasts: false, wave: true, thinned, difficulty: WAVE_DIFFICULTY };
+  }
+
   private threatName(t: Threat): string {
     const n = t.enemies.length;
-    return t.beasts ? `${n} things from the river woods and the tower` : `${n} things that leaked out of the tower`;
+    if (t.wave) return `a wave of ${n} from ${this.corrupt.name}`;
+    return t.beasts ? `${n} corruption beasts and river tuskers` : `${n} corruption beasts`;
   }
 
   /** Stand watch tonight instead of sleeping. Returns the fight if something comes. */
@@ -1073,18 +1161,22 @@ export class World {
     if (this.phase !== 'town' || this.climbedToday) throw new Error('Only on a day you skipped the tower.');
     if (this.time < DINNER) this.spend(DINNER - this.time);
     this.resolveNpcClimbs();
-    const threat = this.rollThreat();
+    const threat = this.tonightThreat();
     this.night = { threat, watch: threat ? undefined : 'quiet' };
     if (!threat) return null;
     const me = this.player();
+    // The heroes on guard tonight fight beside you.
+    const crew = [me, ...this.guards().slice(0, 3)];
+    this.night.with = crew.slice(1).map((p) => p.id);
     this.trip = newTrip();
     this.tripHours = 0;
     this.watching = true;
     this.phase = 'tower';
-    this.party = [me.id];
-    this.battle = new Battle([me.hero!], threat.floor, (this.seed ^ Math.imul(this.day, 0x27d4eb2d) ^ this.rng.int(0, 0xffff)) >>> 0, {
-      guard: { enemies: threat.enemies }, difficulty: NIGHT_DIFFICULTY, heroes: [{ bonus: this.tripBonus(me) }], trip: this.trip,
+    this.party = crew.map((p) => p.id);
+    this.battle = new Battle(crew.map((p) => p.hero!), threat.floor, (this.seed ^ Math.imul(this.day, 0x27d4eb2d) ^ this.rng.int(0, 0xffff)) >>> 0, {
+      guard: { enemies: threat.enemies }, difficulty: threat.difficulty ?? NIGHT_DIFFICULTY, heroes: crew.map((p) => ({ bonus: this.tripBonus(p) })), trip: this.trip,
     });
+    if (threat.wave) this.battle.log.push({ kind: 'info', text: `It's a wave from ${this.corrupt.name}!${threat.thinned ? ` The palisade guards cut down ${threat.thinned} first.` : ''}` });
     return this.battle;
   }
 
@@ -1104,7 +1196,7 @@ export class World {
   /** NPC guards fight off-screen with the same rules as climbs. Returns whether they held. */
   private npcDefend(guards: Person[], threat: Threat): { held: boolean; lines: string[] } {
     const b = new Battle(guards.map((p) => p.hero!), threat.floor, (this.seed ^ Math.imul(this.day, 0x165667b1) ^ this.rng.int(0, 0xffff)) >>> 0, {
-      guard: { enemies: threat.enemies }, difficulty: NIGHT_DIFFICULTY, heroes: guards.map((p) => ({ bonus: trainingBonus(p) })),
+      guard: { enemies: threat.enemies }, difficulty: threat.difficulty ?? NIGHT_DIFFICULTY, heroes: guards.map((p) => ({ bonus: trainingBonus(p) })),
     });
     let fled = false;
     for (let t = 0; t < 60 && b.phase === 'player'; t++) {
@@ -1152,41 +1244,230 @@ export class World {
 
   /** What happens at the palisade tonight. */
   private resolveNight(): { lines: string[]; through: boolean } {
-    const night = this.night ?? { threat: this.rollThreat() };
-    const guards = this.guards();
+    const night = this.night ?? { threat: this.tonightThreat() };
+    const guards = this.guards().filter((g) => !(night.with ?? []).includes(g.id) && !g.gone);
     const watched = night.watch !== undefined;
     const heroGuarded = guards.length > 0 || watched;
     this.nightsUnguarded = heroGuarded ? 0 : this.nightsUnguarded + 1;
     if (!heroGuarded) for (const p of this.townsfolk()) p.mood = Math.max(0, p.mood - 2);
     const t = night.threat;
     const L = Math.max(1, this.town.level);
+    const t0 = night.threat;
+    const waveDone = (held: boolean) => {
+      if (!t0?.wave) return;
+      const c = this.corrupt;
+      c.lastWaveDay = this.day;
+      c.nextWaveDay = this.day + this.rng.int(8, 12);
+      if (held) c.stacked = 0;
+      else c.stacked += 1;
+    };
     const bounty = (who: Person[]) => {
-      const v = 10 * L;
+      waveDone(true);
+      const v = (t0?.wave ? 20 : 10) * L;
       this.town.reserve += v;
       this.town.lifetimeDeposits += v;
       for (const f of this.townsfolk()) for (const g of who) adjustFeeling(f, g.id, 2);
       return v;
     };
+    const prefix = t?.wave ? [`A wave came from ${this.corrupt.name}.${t.thinned ? ` The palisade guards cut down ${t.thinned} before the fight.` : ''}`] : [];
     if (!t) return { lines: [watched ? 'You stood watch all night. Nothing came.' : guards.length ? `${guards.map((p) => p.name.split(' ')[0]).join(' and ')} stood watch. A quiet night.` : 'A quiet night.'], through: false };
-    if (night.watch === 'repelled') return { lines: [`You drove off ${this.threatName(t)}. The town adds a bounty of ${bounty([this.player()])} Value to the fountain.`], through: false };
-    const lines: string[] = [];
+    if (night.watch === 'repelled') return { lines: [...prefix, `You${night.with?.length ? ' and the guards' : ''} drove off ${this.threatName(t)}. The town adds a bounty of ${bounty([this.player(), ...(night.with ?? []).map((id) => this.person(id)).filter((p) => !p.gone)])} Value to the fountain.`], through: false };
+    const lines: string[] = [...prefix];
     if (night.watch === 'fled' || night.watch === 'lost') lines.push(night.watch === 'fled' ? 'You fell back behind the palisade.' : 'The watch fell.');
     if (guards.length) {
       const r = this.npcDefend(guards, t);
       lines.push(...r.lines);
       if (r.held) { lines.push(`The town adds a bounty of ${bounty(guards.filter((g) => !g.gone))} Value.`); return { lines, through: false }; }
-      lines.push(...this.nightDamage(t, true));
+      waveDone(false);
+      lines.push(...(t.wave ? this.waveDamage(t, true) : this.nightDamage(t, true)));
       return { lines, through: true };
     }
     const folkGuards = this.living().filter((p) => p.workplace === 'palisade' && (p.job === 'guard' || p.job === 'captain') && !(p.injuredDays ?? 0));
-    if (t.weak && this.townGuardPower() >= 0.5 && folkGuards.length) {
+    if (!t.wave && t.weak && this.townGuardPower() >= 0.5 && folkGuards.length) {
       for (const f of this.townsfolk()) for (const g of folkGuards) if (f !== g) adjustFeeling(f, g.id, 1);
       lines.push(`${folkGuards.map((p) => p.name.split(' ')[0]).join(' and ')} held the palisade against ${this.threatName(t)}.`);
       return { lines, through: false };
     }
     lines.push(`No hero stood watch when ${this.threatName(t)} came.`);
-    lines.push(...this.nightDamage(t, false));
+    waveDone(false);
+    lines.push(...(t.wave ? this.waveDamage(t, false) : this.nightDamage(t, false)));
     return { lines, through: true };
+  }
+
+  /** A wave that gets through: a big bite of the fountain, damaged buildings, people hurt or killed. Two in a row reach the fountain. */
+  private waveDamage(t: Threat, half: boolean): string[] {
+    const lines: string[] = [];
+    const lost = Math.round(this.town.reserve * (0.35 + this.rng.next() * 0.2) * (half ? 0.6 : 1));
+    this.town.reserve -= lost;
+    lines.push(`The wave broke into ${this.town.name}. ${lost} Value is gone from the fountain.`);
+    const sab = t.enemies.filter((e) => e === 'skulker').length > 0 ? 1 : 0;
+    const targets = this.town.buildings.filter((b) => b.defId !== 'houses' && !(b.damaged ?? 0));
+    for (let i = 0; i < Math.min(targets.length, (half ? 1 : this.rng.int(1, 2)) + sab); i++) {
+      const b = this.rng.pick(targets.filter((x) => !(x.damaged ?? 0)));
+      if (!b) break;
+      b.damaged = 5;
+      lines.push(`The ${buildingDef(b.defId).name.toLowerCase()} was ${sab && i === 0 ? 'sabotaged' : 'smashed'}. No work there for 5 days.`);
+    }
+    const folk = this.townsfolk().filter((p) => isAdult(p) && !p.gone);
+    for (let i = 0; i < (half ? 1 : this.rng.int(1, 3)) && folk.length; i++) {
+      const v = folk.splice(this.rng.int(0, folk.length - 1), 1)[0];
+      if (this.rng.chance(0.12)) {
+        v.gone = 'killed';
+        lines.push(`${v.name} was killed.`);
+        this.notices.push(`${v.name} was killed when a wave from ${this.corrupt.name} broke into ${this.town.name}.`);
+        this.moments.push({ day: this.day, time: this.time, text: `${v.name} was killed in a corruption wave.`, who: [v.id], big: true });
+        for (const o of this.living()) if (feeling(o, v.id) > 20) o.mood = Math.max(0, o.mood - 15);
+      } else {
+        v.injuredDays = 4;
+        v.mood = Math.max(0, v.mood - 12);
+        lines.push(`${v.name} was hurt and will be off work for 4 days.`);
+      }
+    }
+    if (this.corrupt.stacked >= 2) {
+      lines.push('Corruption reached the fountain.');
+      this.growHeart(`A second wave in a row reached the fountain.`);
+    }
+    return lines;
+  }
+
+  /** A corruption heart takes root over the town's fountain. Kill it and deposit, or the town falls. */
+  private growHeart(why: string): void {
+    if (this.heart) return;
+    this.heart = { due: this.day + HEART_DAYS, down: false, paid: 0, need: 300 + 100 * this.town.level };
+    this.notices.push(`${why} A corruption heart takes root over the fountain of ${this.town.name}. Kill it and deposit ${this.heart.need} Value within ${HEART_DAYS} days, or the town falls.`);
+    this.moments.push({ day: this.day, time: this.time, text: 'A corruption heart grows over the fountain.', who: [], big: true });
+  }
+
+  // ---------- raids ----------
+
+  canRaid(): { ok: boolean; reason?: string } {
+    if (this.corrupt.cleansed) return { ok: false, reason: `${this.corrupt.name} is cleansed.` };
+    return this.canEnterTower();
+  }
+
+  /** Walk out to the corrupted tower with your party and fight through its outskirts. */
+  startRaid(): Battle {
+    const can = this.canRaid();
+    if (!can.ok) throw new Error(can.reason);
+    const party = this.partyPeople();
+    this.trip = newTrip();
+    this.tripHours = this.corrupt.hours;
+    this.climbedToday = true;
+    this.splitToday = false;
+    this.climbedWith = party.map((p) => p.id);
+    this.phase = 'tower';
+    this.raid = 'outskirts';
+    const c = this.corrupt;
+    const st = towerStage(c.age);
+    const enemies: EnemyType[] = [];
+    for (let i = 0; i < 4 + st; i++) enemies.push(st >= 2 && i === 0 ? 'behemoth' : st >= 1 && this.rng.chance(0.3) ? 'skulker' : 'husk');
+    this.battle = new Battle(party.map((p) => p.hero!), towerFloor(c.age), this.floorSeed(77), {
+      guard: { enemies }, aura: auraFor(c.age, false), difficulty: 1, heroes: party.map((p) => ({ bonus: this.tripBonus(p) })), trip: this.trip,
+    });
+    this.spend(Math.max(0, 9 * 60 - this.time));
+    return this.battle;
+  }
+
+  /** After the outskirts: push on to the heart. */
+  raidOn(): Battle {
+    const b = this.battle;
+    if (!b || this.raid !== 'outskirts' || b.phase !== 'cleared') throw new Error('Clear the outskirts first.');
+    this.dropFallenFromParty(b);
+    const party = this.partyPeople();
+    const c = this.corrupt;
+    const st = towerStage(c.age);
+    const enemies: EnemyType[] = ['heart'];
+    for (let i = 0; i < 1 + st; i++) enemies.push('husk');
+    if (st >= 2) enemies.push('behemoth');
+    const opts: HeroOptions[] = party.map((p) => {
+      const u = b.heroUnits().find((x) => b.heroOf(x) === p.hero);
+      return { bonus: this.tripBonus(p), carry: u ? { hp: u.hp, mp: u.mp } : undefined };
+    });
+    this.raid = 'heart';
+    this.battle = new Battle(party.map((p) => p.hero!), towerFloor(c.age), this.floorSeed(78), {
+      guard: { enemies }, aura: auraFor(c.age, true), difficulty: 1, heroes: opts, trip: this.trip!,
+    });
+    return this.battle;
+  }
+
+  canAttackHeart(): { ok: boolean; reason?: string } {
+    if (!this.heart || this.heart.down) return { ok: false, reason: 'There is no heart to fight.' };
+    return this.canEnterTower();
+  }
+
+  /** Fight the heart grown over the town's own fountain. */
+  attackHeart(): Battle {
+    const can = this.canAttackHeart();
+    if (!can.ok) throw new Error(can.reason);
+    const party = this.partyPeople();
+    this.trip = newTrip();
+    this.tripHours = 2;
+    this.climbedToday = true;
+    this.climbedWith = party.map((p) => p.id);
+    this.phase = 'tower';
+    this.raid = 'fountainHeart';
+    this.battle = new Battle(party.map((p) => p.hero!), 2 + this.town.level, this.floorSeed(79), {
+      guard: { enemies: ['heart', 'husk', 'husk'] }, aura: { drain: 0.02, slow: 0 }, difficulty: 1, heroes: party.map((p) => ({ bonus: this.tripBonus(p) })), trip: this.trip,
+    });
+    return this.battle;
+  }
+
+  private endRaid(b: Battle): void {
+    const c = this.corrupt;
+    if (this.raid === 'heart' && b.phase === 'cleared') {
+      c.age = Math.max(0, c.age - 20);
+      c.lastRaidDay = this.day;
+      c.exposedUntil = this.day + 3;
+      if (c.nextWaveDay !== null) c.nextWaveDay += 7;
+      this.notices.push(`The heart of ${c.name} is down. The tower shrinks back. For 3 days its fountain is open: deposit ${cleanseNeed(c.age) - c.cleansePaid} Value there to cleanse it for good.`);
+      this.moments.push({ day: this.day, time: this.time, text: `Heroes of ${this.town.name} brought down the heart of ${c.name}.`, who: this.climbedWith, big: true });
+    } else if (this.raid === 'outskirts' && b.phase === 'cleared') {
+      c.age = Math.max(0, c.age - 3);
+      c.lastRaidDay = this.day;
+      this.notices.push(`You cleared the outskirts of ${c.name}. It shrinks back a little.`);
+    } else if (this.raid === 'fountainHeart' && b.phase === 'cleared' && this.heart) {
+      this.heart.down = true;
+      this.notices.push(`The heart over the fountain is dead. Deposit ${this.heart.need - this.heart.paid} more Value before day ${this.heart.due} to clear the corruption.`);
+    }
+    this.raid = null;
+  }
+
+  /** While the corrupted tower's heart is down, carry gear out and deposit it in its fountain. */
+  depositCorrupt(itemIds: string[]): number {
+    const c = this.corrupt;
+    if (this.phase !== 'town' || c.cleansed || c.exposedUntil < this.day) return 0;
+    const hero = this.playerHero();
+    const items = hero.inventory.filter((i) => itemIds.includes(i.id));
+    for (const i of items) discard(hero, i.id);
+    const total = items.reduce((n, i) => n + i.value, 0);
+    c.cleansePaid += total;
+    if (c.cleansePaid >= cleanseNeed(c.age)) {
+      c.cleansed = true;
+      c.stacked = 0;
+      c.nextWaveDay = null;
+      this.notices.push(`${c.name} is cleansed! Its fountain runs clear again. Someday a town could grow there.`);
+      this.moments.push({ day: this.day, time: this.time, text: `${c.name} was cleansed.`, who: [this.playerId], big: true });
+      for (const p of this.townsfolk()) adjustFeeling(p, this.playerId, 10);
+    }
+    return total;
+  }
+
+  /** Each day the corrupted tower grows, faster when nobody pushes back; an open fountain closes; a heart's deadline runs. */
+  private corruptionTick(): void {
+    const c = this.corrupt;
+    if (!c.cleansed) {
+      c.age += 1 + (this.day - c.lastRaidDay > 20 ? 0.5 : 0);
+      if (c.cleansePaid > 0 && c.exposedUntil < this.day) {
+        c.cleansePaid = 0;
+        this.notices.push(`The heart of ${c.name} has grown back. What was deposited there is lost.`);
+      }
+    }
+    for (const b of this.town.buildings) if ((b.damaged ?? 0) > 0) b.damaged! -= 1;
+    const h = this.heart;
+    if (h && this.day > h.due) {
+      this.phase = 'fallen';
+      this.notices.push(`The corruption heart was not cleared in time. ${this.town.name} has fallen, and its tower now feeds the corruption.`);
+    }
   }
 
   /** Groups free heroes into parties of up to four who like each other enough; the rest climb alone. */
@@ -1303,7 +1584,20 @@ export class World {
     this.town.reserve += total;
     this.town.lifetimeDeposits += total;
     this.creditDeposit(total, this.climbedWith.includes(this.playerId) ? this.climbedWith : [this.playerId]);
+    this.payHeart(total);
     return total;
+  }
+
+  /** Deposits after the heart over the fountain is dead clear the corruption. */
+  private payHeart(total: number): void {
+    const h = this.heart;
+    if (!h || !h.down || total <= 0) return;
+    h.paid += total;
+    if (h.paid >= h.need) {
+      this.heart = null;
+      this.notices.push(`The last of the corruption washes out of the fountain. ${this.town.name} is safe, for now.`);
+      this.moments.push({ day: this.day, time: this.time, text: 'The fountain runs clear again.', who: [], big: true });
+    }
   }
 
   /** The town thanks everyone who climbed for a deposit, not only the one who carried it. */
@@ -1331,6 +1625,7 @@ export class World {
     this.town.reserve += deposited;
     this.town.lifetimeDeposits += deposited;
     this.creditDeposit(deposited, crew);
+    this.payHeart(deposited);
     return { deposited, sold };
   }
 
@@ -1401,6 +1696,7 @@ export class World {
 
   endDay(): DayReport {
     if (this.phase === 'tower') throw new Error('Finish your climb first.');
+    if (this.phase === 'fallen') throw new Error('The town has fallen.');
     if (this.time < DINNER) this.spend(DINNER - this.time);
     this.resolveNpcClimbs();
     const night = this.resolveNight();
@@ -1436,6 +1732,7 @@ export class World {
     this.usedToday = [];
     this.guardDuty = null;
     this.night = null;
+    this.corruptionTick();
     this.restockMarket();
     this.trader = null;
     if (this.workerSkill('ferryLanding', 'ferryman') !== null && this.rng.chance(0.3)) {
@@ -1456,6 +1753,7 @@ export class World {
     for (const p of this.living()) {
       if (!p.job || p.job === 'hero' || !p.workplace || (p.injuredDays ?? 0) > 0) continue;
       const b = this.building(p.workplace);
+      if ((b?.damaged ?? 0) > 0) continue;
       const pay = Math.round(JOBS[p.job].wage * (0.6 + p.proficiency[p.job]) * (b ? ageBoost(b) : 1) * efficiency);
       p.coins += pay;
       wages += pay;
@@ -1607,6 +1905,7 @@ export class World {
     for (const b of this.town.buildings) b.level = Math.max(1, b.level - 1);
     this.dropOrphanJobs();
     this.notices.push(`The fountain ran dry. ${this.town.name} falls to level ${to}.`);
+    if (to <= 0) this.growHeart('With nothing left in the fountain, the corruption finds its way in.');
     return { from, to, added: [], lost, promoted: [] };
   }
 
@@ -1756,6 +2055,8 @@ export class World {
       splitToday: this.splitToday,
       nightsUnguarded: this.nightsUnguarded,
       guardDuty: this.guardDuty,
+      corrupt: this.corrupt,
+      heart: this.heart,
     };
   }
 
@@ -1771,6 +2072,7 @@ export class World {
       openingSeen: d.openingSeen, notices: d.notices,
       marketStock: d.marketStock ?? [], trader: d.trader ?? null, chest: d.chest ?? [], seenEnemies: d.seenEnemies ?? [], usedToday: d.usedToday ?? [],
       stirDays: d.stirDays ?? 0, splitToday: d.splitToday ?? false, nightsUnguarded: d.nightsUnguarded ?? 0, guardDuty: d.guardDuty ?? null,
+      ...(d.corrupt ? { corrupt: d.corrupt } : {}), heart: d.heart ?? null,
     });
     // Older saves could give a new hero the id of a dead one; give the dead their own ids again.
     const seen = new Set<string>();

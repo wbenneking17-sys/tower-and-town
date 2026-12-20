@@ -86,6 +86,8 @@ export interface Building {
   level: number;
   /** Town level-ups this building has stood through. */
   age: number;
+  /** Days left until repairs after a corruption wave; no work gets done meanwhile. */
+  damaged?: number;
 }
 
 export function buildingDef(b: Building | string): BuildingDef {

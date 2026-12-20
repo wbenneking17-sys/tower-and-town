@@ -8,7 +8,8 @@ import { SLOTS, ZERO_STATS } from './types';
 export type EnemyType =
   | 'gloop' | 'needler' | 'brute' | 'bellWarden' | 'shardling' | 'shard' | 'lanternmoth' | 'burrower' | 'tusker'
   | 'broodmother' | 'grub' | 'ramhorn' | 'mason'
-  | 'thornback' | 'sporecap' | 'glasswing' | 'prismeye' | 'cinderhound' | 'ashwraith';
+  | 'thornback' | 'sporecap' | 'glasswing' | 'prismeye' | 'cinderhound' | 'ashwraith'
+  | 'husk' | 'skulker' | 'behemoth' | 'heart';
 
 export const BOSSES: readonly EnemyType[] = ['bellWarden', 'broodmother', 'ramhorn', 'mason'];
 
@@ -164,6 +165,10 @@ const ENEMY_NAMES: Record<EnemyType, string> = {
   prismeye: 'Prism Eye',
   cinderhound: 'Cinderhound',
   ashwraith: 'Ash Wraith',
+  husk: 'Corrupted husk',
+  skulker: 'Skulker',
+  behemoth: 'Behemoth',
+  heart: 'Corruption heart',
 };
 
 export interface HeroOptions {
@@ -179,8 +184,10 @@ export interface BattleOptions {
   trip?: Trip;
   /** Fixes the floor's difficulty roll instead of rolling it (sims and tests). */
   difficulty?: number;
-  /** A night watch in town instead of a tower floor: these foes come at the palisade, no boss. */
+  /** A fight outside the tower (the palisade, the corrupted tower): these foes, no boss, beat them all. */
   guard?: { enemies: EnemyType[] };
+  /** Corruption's aura: each of your turns drains this share of max HP (never below 1) and takes this much Move. */
+  aura?: { drain: number; slow: number };
 }
 
 /** Each floor rolls how hard it is this time: enemy HP and hit strength times 0.5 to 1.25. */
@@ -268,6 +275,14 @@ export const ENEMY_TUNING: Record<EnemyType, { hitShare: number; hitsToKill: num
   cinderhound: { hitShare: 0.075, hitsToKill: 2.5, range: 1, move: 5, defShare: 0.2 },
   /** Its touch drains mana. */
   ashwraith: { hitShare: 0.06, hitsToKill: 2.5, range: 3, move: 3, defShare: 0.15 },
+  /** Corruption's foot soldiers. */
+  husk: { hitShare: 0.085, hitsToKill: 3, range: 1, move: 3, defShare: 0.25 },
+  /** Quick, slippery saboteurs. */
+  skulker: { hitShare: 0.07, hitsToKill: 2.2, range: 1, move: 5, defShare: 0.1 },
+  /** What old corrupted towers send. */
+  behemoth: { hitShare: 0.16, hitsToKill: 9, range: 1, move: 2, defShare: 0.5 },
+  /** Rooted in place; lashes out from 3 tiles and grows husks. */
+  heart: { hitShare: 0.08, hitsToKill: 14, range: 3, move: 0, defShare: 0.4 },
 };
 
 /** How much weaker a floor's enemies are for each level the hero is above it. */
@@ -286,7 +301,7 @@ export function enemyStats(type: EnemyType, floor: number, difficulty = 1): { st
   // Raw damage that lands as hitShare of the reference HP after the reference Defense.
   const dmg = Math.max(1, Math.round(rawFor(t.hitShare * ref.hp * earlyBite(floor) * difficulty, ref.def)));
   const hp = Math.max(4, Math.round(t.hitsToKill * mitigate(ref.dmg, def) * difficulty));
-  const dodgeBase = type === 'needler' ? 10 : type === 'glasswing' ? 20 : 5;
+  const dodgeBase = type === 'needler' ? 10 : type === 'glasswing' || type === 'skulker' ? 20 : type === 'heart' ? 0 : 5;
   const stats: Stats = { ...ZERO_STATS, hit: 0.85, crit: BOSSES.includes(type) ? 0.05 : 0.03, def, dmg, dodge: dodgeBase + floor };
   return { stats, hp, range: t.range, move: t.move };
 }
@@ -295,8 +310,9 @@ export class Battle {
   readonly floor: number;
   /** This visit's difficulty roll: enemy HP and hit strength are multiplied by it. */
   readonly difficulty: number;
-  /** A night watch in town: win by beating every foe. */
+  /** A fight outside the tower: win by beating every foe. */
   readonly guard: boolean;
+  readonly aura: { drain: number; slow: number } | null;
   readonly party: Hero[];
   readonly rng: Rng;
   readonly trip: Trip;
@@ -333,6 +349,7 @@ export class Battle {
     this.rng = new Rng(seed);
     this.difficulty = opts.difficulty ?? rollDifficulty(seed);
     this.guard = !!opts.guard;
+    this.aura = opts.aura ?? null;
     this.trip = opts.trip ?? newTrip();
     this.heroOpts = this.party.map((_, i) => opts.heroes?.[i] ?? {});
     const layout = opts.guard ? generateGuardLayout(opts.guard.enemies, this.rng) : generateLayout(floor, this.rng);
@@ -355,7 +372,7 @@ export class Battle {
     if (!this.guard && floor >= 5) this.addVariety();
     if (this.guard) {
       for (const u of this.units) if (u.kind === 'enemy') u.awake = true;
-      this.push({ kind: 'info', text: `Night watch: ${layout.enemies.length} shapes come out of the dark toward the palisade.` });
+      this.push({ kind: 'info', text: this.aura ? `The corruption's aura presses on you: ${Math.round(this.aura.drain * 100)}% HP drained each turn${this.aura.slow ? `, ${this.aura.slow} less Move` : ''}.` : `Night watch: ${layout.enemies.length} shapes come out of the dark toward the palisade.` });
     } else {
       this.push({ kind: 'info', text: `${this.party.length > 1 ? 'Your party enters' : 'You enter'} Floor ${floor}${floor >= 5 ? `, in ${bandOf(floor).name}` : ''}. It feels ${difficultyFeel(this.difficulty)} (x${this.difficulty.toFixed(2)}).` });
       if (this.event) this.push({ kind: 'info', text: EVENT_TEXT[this.event] });
@@ -623,7 +640,7 @@ export class Battle {
 
   /** Tiles a unit can walk to this turn. */
   reachable(unit: Unit = this.heroUnit()): Map<string, number> {
-    const maxSteps = Math.max(0, unit.moveTiles - (unit.statuses.slow > 0 ? 2 : 0));
+    const maxSteps = Math.max(0, unit.moveTiles - (unit.statuses.slow > 0 ? 2 : 0) - (unit.kind === 'hero' && this.aura ? this.aura.slow : 0));
     const out = new Map<string, number>();
     const queue: Array<[number, number, number]> = [[unit.x, unit.y, 0]];
     const seen = new Set([`${unit.x},${unit.y}`]);
@@ -1169,6 +1186,12 @@ export class Battle {
     }
     // start of the party's next turn
     this.turn += 1;
+    if (this.aura && this.aura.drain > 0) {
+      for (const h of this.livingHeroes()) {
+        const d = Math.min(h.hp - 1, Math.max(1, Math.round(h.maxHp * this.aura.drain)));
+        if (d > 0) { h.hp -= d; this.push({ kind: 'attack', targetId: h.id, amount: d, text: `The aura drains ${d} HP from ${h.name}.` }); }
+      }
+    }
     if (enemyTurn) this.push({ kind: 'phase', side: 'player', text: `Your turn (turn ${this.turn})` });
     let stunnedAll = true;
     for (const h of this.livingHeroes()) {
@@ -1195,6 +1218,7 @@ export class Battle {
   }
 
   private enemyTurn(e: Unit, h: Unit): void {
+    if (e.enemyType === 'heart') return this.heartTurn(e, h);
     if (e.enemyType === 'burrower' && e.burrowed) return this.burrowerTurn(e);
     if (e.enemyType === 'lanternmoth' && this.mothHeal(e)) return;
     if (dist(e, h) > e.range) this.stepToward(e, h, e.range);
@@ -1209,6 +1233,26 @@ export class Battle {
     let raw = e.stats.dmg;
     if (e.enemyType === 'cinderhound' && this.enemies().some((o) => o !== e && o.enemyType === 'cinderhound' && dist(o, h) <= 1)) raw = Math.round(raw * 1.3);
     this.strike(e, h, raw, { label: 'hits' });
+  }
+
+  /** A corruption heart never moves: every third turn it grows a husk, otherwise it lashes out from 3 tiles. */
+  private heartTurn(e: Unit, h: Unit): void {
+    e.bossTurns += 1;
+    if (e.bossTurns % 3 === 0 && this.enemies().filter((u) => u.summoned).length < 3) {
+      for (const [dx, dy] of DIRS) {
+        const p = { x: e.x + dx, y: e.y + dy };
+        if (this.isWall(p.x, p.y) || this.unitAt(p.x, p.y)) continue;
+        const g = this.makeEnemy('husk', p.x, p.y, `${e.id}-h${e.bossTurns}`);
+        g.awake = true;
+        g.summoned = true;
+        this.units.push(g);
+        this.push({ kind: 'info', unitId: e.id, text: 'The heart pulses, and a husk tears itself free.' });
+        return;
+      }
+    }
+    const target = this.livingHeroes().filter((u) => dist(u, e) <= e.range).sort((a, c) => a.hp - c.hp)[0];
+    if (target) this.strike(e, target, e.stats.dmg, { label: 'lashes' });
+    void h;
   }
 
   /** Surfaces next to the least armored hero (it can't attack the turn it comes up). */

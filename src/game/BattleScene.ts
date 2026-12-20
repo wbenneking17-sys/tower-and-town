@@ -44,6 +44,10 @@ const ENEMY_STYLE: Record<string, { color: number; letter: string }> = {
   prismeye: { color: 0xe8f0ff, letter: 'E' },
   cinderhound: { color: 0xe0703a, letter: 'C' },
   ashwraith: { color: 0x8a8a96, letter: 'A' },
+  husk: { color: 0x7a4a8a, letter: 'h' },
+  skulker: { color: 0x5a3a6a, letter: 'k' },
+  behemoth: { color: 0x9a3a6a, letter: 'B' },
+  heart: { color: 0xb02a6a, letter: '♥' },
 };
 
 /** Draws the current floor from game state. All rules live in core; this only renders and forwards clicks. */
@@ -329,7 +333,7 @@ export class BattleScene extends Phaser.Scene {
           this.label(cx, cy + 4, '~', '#c8b090', 16);
           continue;
         }
-        const r = u.isBoss ? 23 : u.enemyType === 'shard' ? 11 : 16;
+        const r = u.isBoss || u.enemyType === 'heart' || u.enemyType === 'behemoth' ? 23 : u.enemyType === 'shard' ? 11 : 16;
         g.fillStyle(st.color, u.awake ? 1 : 0.55).fillCircle(cx, cy, r);
         if (u.statuses.stun > 0) g.lineStyle(3, 0xffffff, 1).strokeCircle(cx, cy, r + 4);
         if (u.statuses.slow > 0) g.lineStyle(3, 0x9fd3ff, 1).strokeCircle(cx, cy, r + 4);

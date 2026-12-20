@@ -14,7 +14,7 @@ import { jobName } from './world/jobs';
 import type { JobId } from './world/jobs';
 import { feeling, feelingWord, moodWord, partnerOf, years } from './world/people';
 import type { Assignment, Gender, Person } from './world/people';
-import { BESTIARY, CHEST_SLOTS, DINNER, GRACE_DAYS, MEALS, SOAK_PRICE, SPAR_PRICE, TOWER_CLOSES, World, heroesNeeded, levelCost, upkeep } from './world/world';
+import { BESTIARY, CHEST_SLOTS, TOWER_STAGES, WAVE_LEVEL, cleanseNeed, towerFloor, towerStage, DINNER, GRACE_DAYS, MEALS, SOAK_PRICE, SPAR_PRICE, TOWER_CLOSES, World, heroesNeeded, levelCost, upkeep } from './world/world';
 import type { MealId } from './world/world';
 
 const side = document.getElementById('side')!;
@@ -302,7 +302,7 @@ function afterBattleAction(): void {
 /** Leaves the tower and goes home for dinner. */
 function finishTrip(b: Battle): void {
   const w = world!;
-  if (b.guard) {
+  if (b.guard && w.watching) {
     w.exitTower();
     tripSummary = [];
     selectedAbility = null;
@@ -314,7 +314,8 @@ function finishTrip(b: Battle): void {
   const names = b.heroUnits().map((u) => b.heroOf(u).name.split(' ')[0]);
   const fallen = b.heroUnits().filter((u) => u.hp <= 0).map((u) => b.heroOf(u).name.split(' ')[0]);
   const lines: string[] = [];
-  if (b.phase === 'cleared') lines.push(`You walk out of the tower after clearing floor ${b.floor}.`);
+  if (b.guard) lines.push(b.phase === 'cleared' ? 'You come home from the fight against the corruption.' : b.phase === 'left' ? 'You fall back and walk home.' : 'No one is left standing.');
+  else if (b.phase === 'cleared') lines.push(`You walk out of the tower after clearing floor ${b.floor}.`);
   else if (b.phase === 'left') lines.push(`You leave by the start orb on floor ${b.floor}. Everything found today fades.`);
   else lines.push(`No one is left standing on floor ${b.floor}.`);
   if (fallen.length) lines.push(`Lost: ${fallen.join(', ')}.`);
@@ -360,6 +361,7 @@ function render(): void {
   if (!w.openingSeen) return renderOpening();
   if (w.phase === 'chooseHero') return renderChooseHero();
   if (w.phase === 'noHeroes') return renderNoHeroes();
+  if (w.phase === 'fallen') return renderFallen();
   if (w.phase === 'tower' && w.battle) return renderBattle();
   if (overlay === 'report') return renderReport();
   if (w.pendingChoice) return renderChoice();
@@ -458,6 +460,56 @@ function renderChooseHero(): void {
       ),
     ),
   );
+}
+
+function renderFallen(): void {
+  const w = world!;
+  side.hidden = true;
+  showScreen(
+    el('div', { class: 'story' },
+      el('h1', {}, `${w.town.name} has fallen`),
+      el('p', {}, 'The heart over the fountain was never cleared. The corruption took the fountain, and the tower at its base now feeds the corruption instead of the town.'),
+      w.notices.length ? el('div', { class: 'stack tight' }, ...w.notices.map((n) => el('div', { class: 'notice' }, n))) : '',
+      el('p', { class: 'muted' }, `It lasted ${w.day} days.`),
+      button('Start a new world', () => { clearSave(); world = null; selected = null; overlay = null; render(); }, { cls: 'primary' }),
+    ),
+  );
+}
+
+/** The corrupted tower nearby, a heart over our fountain, and what you can do about them. */
+function corruptionPanel(w: World): HTMLElement {
+  const c = w.corrupt;
+  const box = el('div', { class: 'card stack tight' }, el('h3', {}, 'Corruption'));
+  if (w.heart) {
+    const h = w.heart;
+    const days = Math.max(0, h.due - w.day);
+    box.append(el('div', { class: 'warn' }, h.down
+      ? `The heart over the fountain is dead. Deposit ${h.need - h.paid} more Value at the fountain by day ${h.due} (${days} day${days === 1 ? '' : 's'} left), or the town falls.`
+      : `A corruption heart grows over the fountain! Kill it, then deposit ${h.need} Value, within ${days} day${days === 1 ? '' : 's'}, or ${w.town.name} falls.`));
+    if (!h.down) {
+      const can = w.canAttackHeart();
+      box.append(button(can.ok ? 'Attack the heart over the fountain' : can.reason ?? 'Not now', () => { selectedAbility = null; message = ''; tripSummary = []; overlay = null; w.attackHeart(); saveWorld(); render(); }, { cls: 'primary', disabled: !can.ok }));
+    }
+  }
+  if (c.cleansed) {
+    box.append(el('div', { class: 'good' }, `${c.name} is cleansed. Its fountain runs clear. Only the odd stray from farther off comes at night now.`));
+    return box;
+  }
+  const st = towerStage(c.age);
+  box.append(el('div', { class: 'small' }, `${c.name}, ${c.hours} hours' walk away: a ${TOWER_STAGES[st]} corrupted tower. Its troops fight like floor ${towerFloor(c.age)}.`));
+  box.append(el('div', { class: 'tiny' }, w.town.level < WAVE_LEVEL
+    ? `It ignores a town this small. Only stray corruption beasts reach us at night. From level ${WAVE_LEVEL}, it will send waves.`
+    : `It sends waves every week or two, never announced. ${c.lastWaveDay ? `The last came ${w.day - c.lastWaveDay} day${w.day - c.lastWaveDay === 1 ? '' : 's'} ago.` : 'None has come yet.'}${c.stacked ? ` ${c.stacked} got through in a row; the next will be bigger.` : ''}`));
+  if (c.exposedUntil >= w.day) {
+    const need = cleanseNeed(c.age) - c.cleansePaid;
+    const bag = w.playerHero().inventory;
+    const v = bag.reduce((n, i) => n + i.value, 0);
+    box.append(el('div', { class: 'notice' }, `Its heart is down until day ${c.exposedUntil}. Deposit ${need} more Value into its fountain to cleanse it for good.`));
+    box.append(button(`Carry your whole bag there (Value ${v})`, () => { const n = w.depositCorrupt(bag.map((i) => i.id)); message = n ? `You pour ${n} Value into the corrupted fountain.` : 'Nothing to deposit.'; saveWorld(); render(); }, { cls: 'small', disabled: !bag.length }));
+  }
+  const can = w.canRaid();
+  box.append(button(can.ok ? `Raid ${c.name}` : can.reason ?? 'Not now', () => { selectedAbility = null; message = ''; tripSummary = []; overlay = null; w.startRaid(); saveWorld(); render(); }, { cls: 'small', disabled: !can.ok, title: 'A day trip with your party. Fight through the outskirts, then push on to the heart. The aura drains HP and slows you. Corruption drops nothing.' }));
+  return box;
 }
 
 function renderNoHeroes(): void {
@@ -779,6 +831,7 @@ function renderTownSide(): void {
     parts.push(el('div', { class: 'tiny' }, 'Click a person on the map to talk to them, or a building to see who works there.'));
   }
 
+  parts.push(corruptionPanel(w));
   parts.push(todayPanel(w));
 
   parts.push(el('div', { style: 'margin-top:auto' },
@@ -1188,7 +1241,9 @@ function renderBattle(): void {
   );
 
   let status = '';
-  if (b.guard && b.phase === 'cleared') status = 'The night is quiet again. The town will hear about this.';
+  if (b.guard && b.phase === 'cleared' && w.raid === 'outskirts') status = 'The outskirts are clear. Push on to the heart, or go home.';
+  else if (b.guard && b.phase === 'cleared' && w.raid) status = 'The heart is dead.';
+  else if (b.guard && b.phase === 'cleared') status = 'The night is quiet again. The town will hear about this.';
   else if (b.phase === 'cleared') status = `Floor ${b.floor} cleared. Go home with everything, or take the door up. You recover 30% HP and MP on the stairs.`;
   else if (b.bossOrb) status = 'The boss is down. Open the chest, then step on the gold orb to clear the floor.';
   else status = `Turn ${b.turn}. Every hero gets one Move and one Action each turn, in either order (attack, then step back is fine). Commanding ${b.hero.name.split(' ')[0]}${b.heroUnits().length > 1 ? ': Tab or click to switch' : ''}. Space ends the turn for everyone.`;
@@ -1212,9 +1267,12 @@ function renderBattle(): void {
     controls.append(button('End turn (Space)', () => { selectedAbility = null; act(() => b.endTurn()); }, { cls: 'primary' }));
     if (b.onStartOrb()) {
       controls.append(b.guard
-        ? button('Fall back behind the palisade', () => { b.leave(); afterBattleAction(); }, { cls: 'warn-btn', title: 'Give up the fight. What you found tonight is lost, and the rest of them get in.' })
+        ? button(w.raid ? 'Fall back and go home' : 'Fall back behind the palisade', () => { b.leave(); afterBattleAction(); }, { cls: 'warn-btn', title: w.raid ? 'Give up the fight and walk home.' : 'Give up the fight. What you found tonight is lost, and the rest of them get in.' })
         : button('Leave by the start orb', () => { b.leave(); afterBattleAction(); }, { cls: 'warn-btn', title: 'The whole party walks out. Everything found in the tower today is lost, even gear someone put on.' }));
     }
+  } else if (b.phase === 'cleared' && b.guard && w.raid) {
+    controls.append(button('Go home', () => { finishTrip(b); render(); }, { cls: 'primary' }));
+    if (w.raid === 'outskirts') controls.append(button('Push on to the heart', () => { selectedAbility = null; message = ''; w.raidOn(); render(); }, { cls: 'warn-btn', title: 'The aura is stronger at the heart. You recover 30% HP and MP on the way.' }));
   } else if (b.phase === 'cleared' && b.guard) {
     controls.append(button('Go back inside and sleep', () => { finishTrip(b); render(); }, { cls: 'primary' }));
   } else if (b.phase === 'cleared') {
@@ -1235,10 +1293,10 @@ function renderBattle(): void {
 
   side.replaceChildren(
     el('div', {},
-      el('h2', {}, b.guard ? 'Night watch at the palisade' : `Floor ${b.floor}${b.floor >= 5 ? `: ${bandOf(b.floor).name}` : ''}`),
+      el('h2', {}, w.raid === 'outskirts' ? `${w.corrupt.name}: the outskirts` : w.raid === 'heart' ? `${w.corrupt.name}: the heart` : w.raid === 'fountainHeart' ? 'The heart over the fountain' : b.guard ? 'Night watch at the palisade' : `Floor ${b.floor}${b.floor >= 5 ? `: ${bandOf(b.floor).name}` : ''}`),
       !b.guard && b.event ? el('div', { class: 'notice' }, { shrine: 'A shrine glows here. Stand beside it to take a blessing for the rest of the climb.', swarm: 'Swarm: many foes, each weaker than usual.', dark: 'Dark floor: you see only 3 tiles around your heroes.', vault: 'A vault stands here. Beat its elite guardian, then stand beside it to open it.' }[b.event]) : '',
       b.guard
-        ? el('div', { class: 'small' }, 'Beat every one of them to keep the town safe. The blue orb is the gate: fall back there and they get in.')
+        ? el('div', { class: 'small' }, w.raid ? `Beat every one of them. The blue orb is the way back.${b.aura ? ` The aura drains ${Math.round(b.aura.drain * 100)}% HP each turn${b.aura.slow ? ` and takes ${b.aura.slow} Move` : ''}.` : ''}` : 'Beat every one of them to keep the town safe. The blue orb is the gate: fall back there and they get in.')
         : el('div', { class: b.difficulty > 1.1 ? 'warn' : 'small' }, `This floor feels ${difficultyFeel(b.difficulty)} (x${b.difficulty.toFixed(2)}).`),
       b.guard ? '' : el('div', { class: 'tiny' }, `Tower time so far: ${w.tripHours.toFixed(1)} hours. Outside, it is ${w.clock()}.`),
     ),

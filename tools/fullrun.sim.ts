@@ -38,7 +38,9 @@ function runOne(seed: number, maxDays: number, verbose: boolean) {
   w.invite('brannoc');
   const firstLevelDay: Record<number, number> = {};
   let deaths = 0; let fled = 0; let climbs = 0; let floorsTotal = 0; const notes: string[] = [];
+  let hearts = 0, heartWins = 0, fellDay = 0;
   for (let day = 1; day <= maxDays; day++) {
+    if (w.phase === 'fallen') { fellDay = w.day; break; }
     if (w.phase === 'chooseHero') { const h = w.heroes().filter((p) => !p.isPlayer)[0]; w.continueAs(h.id); notes.push(`d${w.day}: continued as ${h.name}`); }
     if (w.phase === 'noHeroes') { w.awaitNewHero('Ash', 'm'); notes.push(`d${w.day}: no heroes, waited a week`); }
     if (w.election?.open) { w.castVote(w.playerId); }
@@ -51,7 +53,15 @@ function runOne(seed: number, maxDays: number, verbose: boolean) {
     if (w.canSpar().ok && me.coins > 10) w.spar();
     const meal = w.meals().includes('fordPlatter') && me.coins >= w.mealPrice('fordPlatter') + 5 ? 'fordPlatter' : 'eelSupper';
     if (w.canEat() && me.coins >= w.mealPrice(meal)) w.eat(meal);
-    if (!w.canEnterTower().ok) { notes.push(`d${w.day}: can't climb: ${w.canEnterTower().reason}`); }
+    if (w.heart && !w.heart.down && w.canAttackHeart().ok) {
+      hearts++;
+      const hb = w.attackHeart();
+      for (let t = 0; t < 200 && hb.phase === 'player'; t++) smartTurn(hb);
+      if (hb.phase === 'player') hb.phase = 'left';
+      if (hb.phase === 'cleared') heartWins++;
+      w.exitTower();
+      if (w.phase !== 'town') continue;
+    } else if (!w.canEnterTower().ok) { notes.push(`d${w.day}: can't climb: ${w.canEnterTower().reason}`); }
     else {
       climbs++;
       let b = w.enterTower();
@@ -99,13 +109,13 @@ function runOne(seed: number, maxDays: number, verbose: boolean) {
     void lvl;
     if (w.town.level >= 5 && firstLevelDay[5]) break;
   }
-  return { seed, days: w.day - 1, level: w.town.level, firstLevelDay, deaths, fled, climbs, floorsTotal, notes, buildings: w.town.buildings.map((b) => b.defId), heroes: w.heroes().map((p) => `${p.name.split(' ')[0]}:${heroLevel(p.hero!)}`), stats: totalStats(w.playerHero()) };
+  return { seed, hearts, heartWins, fellDay, days: w.day - 1, level: w.town.level, firstLevelDay, deaths, fled, climbs, floorsTotal, notes, buildings: w.town.buildings.map((b) => b.defId), heroes: w.heroes().map((p) => `${p.name.split(' ')[0]}:${heroLevel(p.hero!)}`), stats: totalStats(w.playerHero()) };
 }
 
 test('full runs', () => {
   for (const seed of [1, 2, 3, 4, 5]) {
     const r = runOne(seed * 1013, 120, seed === 1);
-    out(`seed ${seed}: reached L${r.level} by day ${r.days}; level-up days ${JSON.stringify(r.firstLevelDay)}; player deaths ${r.deaths}; climbs ${r.climbs}; floors cleared ${r.floorsTotal}; heroes ${r.heroes.join(' ')}`);
+    out(`seed ${seed}: reached L${r.level} by day ${r.days}; level-up days ${JSON.stringify(r.firstLevelDay)}; player deaths ${r.deaths}; climbs ${r.climbs}; floors cleared ${r.floorsTotal}; hearts fought ${r.hearts} (won ${r.heartWins})${r.fellDay ? `; TOWN FELL day ${r.fellDay}` : ''}; heroes ${r.heroes.join(' ')}`);
     out(`   buildings: ${r.buildings.join(', ')}`);
     for (const n of r.notes.slice(0, 25)) out(`   ${n}`);
   }
