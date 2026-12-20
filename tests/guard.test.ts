@@ -87,3 +87,19 @@ describe('guarding the town', () => {
     expect(fought).toBeGreaterThan(0);
   });
 });
+
+describe('night foes', () => {
+  it('drop no gear or coins', async () => {
+    const { Battle } = await import('../src/core/battle');
+    const { autoplayFloor } = await import('../src/core/autoplay');
+    const { newHero } = await import('../src/core/hero');
+    for (let s = 1; s <= 20; s++) {
+      const h = newHero('A', 'bulwark');
+      const b = new Battle(h, 1, s * 11, { guard: { enemies: ['gloop', 'needler', 'tusker'] }, difficulty: 0.6, heroes: [{ bonus: { dmg: 200, hp: 2000 } }] });
+      autoplayFloor(b);
+      expect(b.phase).toBe('cleared');
+      expect(h.inventory.length).toBe(0);
+      expect(h.coins).toBe(0);
+    }
+  });
+});

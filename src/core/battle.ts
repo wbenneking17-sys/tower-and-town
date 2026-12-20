@@ -700,6 +700,8 @@ export class Battle {
       for (const e of this.enemies()) e.awake = false;
       return;
     }
+    // Things that spill out of the tower into the world drop nothing: no gear, no coins.
+    if (this.guard) return;
     const finder = killer.kind === 'hero' ? this.heroOf(killer) : this.hero;
     if (this.rng.chance(0.35)) this.giveLoot(finder, [generateItem(this.floor, this.rng)], 0);
     const coins = this.rng.int(0, 2 + this.floor);
