@@ -1,22 +1,22 @@
 import { Rng } from './rng';
 import type { Item, ItemEffect, Rarity, Slot, Stats } from './types';
-import { RARITIES } from './types';
+import { ALL_RARITIES, RARITIES } from './types';
 
 /** Stat strength by rarity. */
-export const RARITY_POWER: Record<Rarity, number> = { common: 1, uncommon: 1.12, rare: 1.25, epic: 1.4, legendary: 1.6 };
+export const RARITY_POWER: Record<Rarity, number> = { common: 1, uncommon: 1.12, rare: 1.25, epic: 1.4, legendary: 1.6, artifact: 0 };
 /** Fountain Value by rarity. */
-export const RARITY_VALUE: Record<Rarity, number> = { common: 1, uncommon: 1.15, rare: 1.3, epic: 1.6, legendary: 2.2 };
-export const RARITY_LABEL: Record<Rarity, string> = { common: 'Common', uncommon: 'Uncommon', rare: 'Rare', epic: 'Epic', legendary: 'Legendary' };
+export const RARITY_VALUE: Record<Rarity, number> = { common: 1, uncommon: 1.15, rare: 1.3, epic: 1.6, legendary: 2.2, artifact: 1 };
+export const RARITY_LABEL: Record<Rarity, string> = { common: 'Common', uncommon: 'Uncommon', rare: 'Rare', epic: 'Epic', legendary: 'Legendary', artifact: 'Artifact' };
 
 /** Older saves called common gear "normal". */
 export function rarityOf(item: { rarity?: string }): Rarity {
-  return (RARITIES as readonly string[]).includes(item.rarity ?? '') ? (item.rarity as Rarity) : 'common';
+  return (ALL_RARITIES as readonly string[]).includes(item.rarity ?? '') ? (item.rarity as Rarity) : 'common';
 }
 
 /** Drop odds by floor: 70/20/8/1.8/0.2 at the bottom, tilting upward every 10 floors. */
 export function rarityWeights(floor: number): Record<Rarity, number> {
   const t = Math.min(5, Math.floor(floor / 10));
-  return { common: 70 - 2 * t, uncommon: 20 + t, rare: 8 + 0.7 * t, epic: 1.8 + 0.25 * t, legendary: 0.2 + 0.05 * t };
+  return { common: 70 - 2 * t, uncommon: 20 + t, rare: 8 + 0.7 * t, epic: 1.8 + 0.25 * t, legendary: 0.2 + 0.05 * t, artifact: 0 };
 }
 
 /** Rolls a rarity. `better` is the chance to step one tier up (chests, elites, vaults); `min` is a floor on the result. */
@@ -172,6 +172,33 @@ export function generateItem(floor: number, rng: Rng, opts: { rarity?: Rarity; s
     stats,
     effects,
   };
+}
+
+/** Artifacts start dropping from boss chests on this floor. */
+export const ARTIFACT_FLOOR = 40;
+
+/** Chance a boss chest holds an Artifact: 10% on floor 40, rising to 20% by floor 60. */
+export function artifactChance(floor: number): number {
+  if (floor < ARTIFACT_FLOOR) return 0;
+  return Math.min(0.2, 0.1 + (0.1 * (floor - ARTIFACT_FLOOR)) / 20);
+}
+
+export function isArtifact(item: { rarity?: string }): boolean {
+  return item.rarity === 'artifact';
+}
+
+const ARTIFACT_NOUNS = ['Reliquary', 'Effigy', 'Idol', 'Censer', 'Amphora', 'Bell', 'Lantern', 'Mask', 'Urn', 'Orrery', 'Totem', 'Crown-stone'];
+const ARTIFACT_ADJ = ['Sleeping', 'Weeping', 'Gilded', 'Shattered', 'Humming', 'Last', 'Hollow', 'Patient', 'Silent', 'Burning'];
+
+/**
+ * An Artifact from a boss chest: no stats and nothing to wear, but worth about 20x normal gear
+ * (2,000 to 5,000 Value on floor 40, growing with gear past that). It bears the likeness of the boss it came from.
+ */
+export function generateArtifact(floor: number, rng: Rng, bossName?: string): Item {
+  const noun = rng.pick(ARTIFACT_NOUNS);
+  const name = bossName ? `${noun} of ${bossName.replace(/^The /, 'the ')}` : `The ${rng.pick(ARTIFACT_ADJ)} ${noun}`;
+  const value = Math.round(rng.int(2000, 5000) * floorScale(floor) / floorScale(ARTIFACT_FLOOR));
+  return { id: newItemId(rng), name, slot: 'chest', floor, value, rarity: 'artifact', stats: {}, effects: [] };
 }
 
 export function describeEffect(e: ItemEffect): string {

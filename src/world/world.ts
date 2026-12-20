@@ -3,7 +3,7 @@ import { Battle, newTrip } from '../core/battle';
 import type { EnemyType } from '../core/battle';
 import type { HeroOptions, Trip } from '../core/battle';
 import { CLASSES, MAX_POTIONS, bagLimit, canEquip, discard, equip, heroLevel, newHero, totalStats } from '../core/hero';
-import { generateItem, rarityOf } from '../core/items';
+import { generateItem, isArtifact, rarityOf } from '../core/items';
 import type { Hero, HeroClassId } from '../core/hero';
 import { Rng } from '../core/rng';
 import type { Item, Stats } from '../core/types';
@@ -43,6 +43,8 @@ export interface TownState {
   peak?: number;
   /** Buildings lost when the town dropped a level, kept for when it climbs back. */
   lost?: Array<Building & { addedAt: number }>;
+  /** Artifact Value still seeping into the fountain: at most one level's worth a day. */
+  seeping?: number;
 }
 
 export interface JournalEntry {
@@ -777,6 +779,7 @@ export class World {
     const hero = this.playerHero();
     const item = [...hero.inventory, ...SLOTS.map((s) => hero.equipment[s])].find((i) => i?.id === itemId);
     if (!item) return { ok: false, reason: 'You don\'t have that.' };
+    if (isArtifact(item)) return { ok: false, reason: 'The smith won\'t touch an Artifact.' };
     if (item.improved) return { ok: false, reason: 'That has already been improved.' };
     const cost = this.improveCost(item);
     if (!this.spendCoins(cost)) return { ok: false, reason: `You need ${cost} coins.` };
@@ -1696,11 +1699,34 @@ export class World {
     const items = hero.inventory.filter((i) => itemIds.includes(i.id));
     for (const i of items) discard(hero, i.id);
     const total = items.reduce((n, i) => n + i.value, 0);
-    this.town.reserve += total;
-    this.town.lifetimeDeposits += total;
+    this.fillFountain(total, items.filter(isArtifact).reduce((n, i) => n + i.value, 0));
     this.creditDeposit(total, this.climbedWith.includes(this.playerId) ? this.climbedWith : [this.playerId]);
     this.payHeart(total);
     return total;
+  }
+
+  /**
+   * Puts Value in the fountain. Gear counts at once; an Artifact's worth seeps in, at most up to the next
+   * level's threshold a day, so one find can lift the town only one level at a time.
+   */
+  private fillFountain(total: number, artifactValue: number): void {
+    const art = Math.min(total, artifactValue);
+    this.town.reserve += total - art;
+    this.town.lifetimeDeposits += total;
+    if (art > 0) {
+      this.town.seeping = (this.town.seeping ?? 0) + art;
+      this.seep();
+      if (this.town.seeping) this.notices.push(`An Artifact's worth seeps slowly into the fountain: ${this.town.seeping} more Value over the coming days, no more than a level a day.`);
+    }
+  }
+
+  /** Lets seeping Artifact Value into the fountain, up to the next level's threshold. */
+  private seep(): void {
+    const s = this.town.seeping ?? 0;
+    if (s <= 0) return;
+    const r = Math.min(s, Math.max(0, levelThreshold(this.town.level + 1) - this.town.reserve));
+    this.town.reserve += r;
+    this.town.seeping = s - r || undefined;
   }
 
   /** Deposits after the heart over the fountain is dead clear the corruption. */
@@ -1728,17 +1754,20 @@ export class World {
       if (canEquip(hero, item) && gearScore(item) > gearScore(hero.equipment[item.slot]) * 1.05) equip(hero, item.id);
     }
     const keepShare = p.personality.greed > 0.6 ? 0.4 : p.personality.warmth > 0.7 && p.personality.greed < 0.3 ? 0 : 0.1;
-    const items = [...hero.inventory].sort((a, b) => b.value - a.value);
+    // Even the greediest hero brings an Artifact home to the fountain.
+    const artifacts = hero.inventory.filter(isArtifact);
+    const items = hero.inventory.filter((it) => !isArtifact(it)).sort((a, b) => b.value - a.value);
     let deposited = 0;
     let sold = 0;
     items.forEach((it, i) => {
       if (i < Math.floor(items.length * keepShare)) sold += Math.round(it.value * 0.6);
       else deposited += it.value;
     });
+    const art = artifacts.reduce((n, it) => n + it.value, 0);
+    deposited += art;
     hero.inventory = [];
     p.coins += sold;
-    this.town.reserve += deposited;
-    this.town.lifetimeDeposits += deposited;
+    this.fillFountain(deposited, art);
     this.creditDeposit(deposited, crew);
     this.payHeart(deposited);
     return { deposited, sold };
@@ -1823,6 +1852,7 @@ export class World {
     // The fountain is the town's whole worth: upkeep comes out of it, and its level follows it.
     if (this.town.reserve < cost) short = true;
     this.town.reserve = Math.max(0, this.town.reserve - cost);
+    this.seep();
     const target = levelFor(this.town.reserve);
     while (this.town.level < target) change = this.levelUp(change);
     while (this.town.level > target) change = this.levelDown(change);

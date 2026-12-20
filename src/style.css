@@ -136,6 +136,11 @@ select { background: #111318; color: var(--text); border: 1px solid var(--line);
 .slot.b-rare .name { color: #6fa8ff; }
 .slot.b-epic .name { color: #c08cff; }
 .slot.b-legendary .name { color: #ffa040; }
+/* Artifacts: gold-white, from boss chests. */
+.r-artifact { color: #ffe38a; }
+#tooltip .t-name.r-artifact { color: #ffe38a; }
+.slot.b-artifact { border-color: #ffe38a; box-shadow: 0 0 8px rgba(255, 227, 138, 0.5); }
+.slot.b-artifact .name { color: #ffe38a; }
 
 /* The road from the corrupted tower to town, with the slime on it. */
 .slime-road { position: relative; height: 18px; border-radius: 9px; background: #4a5a3e; overflow: hidden; margin-top: 2px; }
