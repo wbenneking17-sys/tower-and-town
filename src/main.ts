@@ -2,7 +2,8 @@ import Phaser from 'phaser';
 import type { AbilityDef, Hero } from './core/hero';
 import { CLASSES, MAX_POTIONS, bagLimit, canEquip, equip, heroLevel, totalStats, unequip, discard } from './core/hero';
 import { RARITY_LABEL, describeEffect, rarityOf } from './core/items';
-import { Battle } from './core/battle';
+import { uniqueDef } from './core/uniques';
+import { Battle, PLATE_TURNS } from './core/battle';
 import { bandOf, difficultyFeel, enemyStats, mitigate } from './core/battle';
 import { smartTurn } from './core/autoplay';
 import type { Item } from './core/types';
@@ -177,6 +178,25 @@ function rb(item: Item | undefined): string {
   return item ? ` b-${rarityOf(item)}` : '';
 }
 
+/** The side panel's line about this floor's puzzle: what to do and how far along you are. */
+function puzzleNotice(b: Battle): string {
+  const p = b.puzzle!;
+  if (p.solved) return 'Puzzle solved. The case stands open.';
+  const n = p.pieces.length;
+  switch (p.kind) {
+    case 'braziers':
+      return p.known
+        ? `Puzzle: light the braziers by stepping on them, ${b.puzzleOrderText()} (${p.progress} of ${n} lit). A wrong one burns and puts them all out.`
+        : `Puzzle: ${n} cold braziers. Stand beside the shrine to read the order on its carving, then step on each in turn. A wrong one burns.`;
+    case 'gongs':
+      return `Puzzle: step on the gongs from the deepest voice to the highest (biggest to smallest; ${p.progress} of ${n} struck). A wrong one jolts you and silences the rest.`;
+    case 'plates':
+      return `Puzzle: hold all ${n} pressure plates down at once (${p.pieces.filter((q) => (q.pressed ?? 0) > 0).length} down). A plate stays down for ${PLATE_TURNS - 1} more turns after you step off. Anything standing on one holds it, foes too.`;
+    case 'masks':
+      return `Puzzle: find the ${n} mask pieces in the dark and bring them to the case (${p.progress} placed${p.carried ? `, ${p.carried} carried` : ''}).`;
+  }
+}
+
 function itemLines(item: Item): string[] {
   const lines = Object.entries(item.stats).filter(([, v]) => v).map(([k, v]) => `${STAT_LABELS[k]} ${fmtStat(k, v!)}`);
   for (const e of item.effects) lines.push(describeEffect(e));
@@ -191,6 +211,8 @@ function showTooltip(item: Item, ev: MouseEvent, hero: Hero | null, extra?: stri
   );
   if (rarityOf(item) === 'artifact') tooltip.append(el('div', { class: 'muted' }, 'Not worn. Its worth seeps into the fountain, a level a day at most.'));
   else if (hero && !canEquip(hero, item)) tooltip.append(el('div', { class: 'muted' }, `Needs level ${item.floor}`));
+  const lore = uniqueDef(item.uniqueId)?.lore;
+  if (lore) tooltip.append(el('div', { class: 'muted' }, `${lore} One of a kind: found once per game.`));
   if (extra) tooltip.append(el('div', { class: 'muted' }, extra));
   tooltip.hidden = false;
   moveTooltip(ev);
@@ -1328,6 +1350,7 @@ function renderBattle(): void {
     el('div', {},
       el('h2', {}, w.raid === 'outskirts' ? `${w.corrupt.name}: the outskirts` : w.raid === 'heart' ? `${w.corrupt.name}: the heart` : w.raid === 'fountainHeart' ? 'The heart over the fountain' : b.guard ? 'Night watch at the palisade' : `Floor ${b.floor}${b.floor >= 5 ? `: ${bandOf(b.floor).name}` : ''}`),
       !b.guard && b.event ? el('div', { class: 'notice' }, { shrine: 'A shrine glows here. Stand beside it to take a blessing for the rest of the climb.', swarm: 'Swarm: many foes, each weaker than usual.', dark: 'Dark floor: you see only 3 tiles around your heroes.', vault: 'A vault stands here. Beat its elite guardian, then stand beside it to open it.' }[b.event]) : '',
+      !b.guard && b.puzzle ? el('div', { class: 'notice' }, puzzleNotice(b)) : '',
       b.guard
         ? el('div', { class: 'small' }, w.raid ? `Beat every one of them. The blue orb is the way back.${b.aura ? ` You stand in the purple slime: it drains ${(b.aura.drain * 100).toFixed(1)}% HP each turn.` : ''}` : `Beat every one of them to keep the town safe. The blue orb is the gate: fall back there and they get in.${b.aura ? ` The slime is in the streets: it drains ${(b.aura.drain * 100).toFixed(1)}% HP each turn.` : ''}`)
         : el('div', { class: b.difficulty > 1.1 ? 'warn' : 'small' }, `This floor feels ${difficultyFeel(b.difficulty)} (x${b.difficulty.toFixed(2)}).`),

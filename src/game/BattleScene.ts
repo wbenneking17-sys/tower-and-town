@@ -265,6 +265,38 @@ export class BattleScene extends Phaser.Scene {
       g.lineStyle(2, 0x2a3040, 1).strokeRect(vx + 10, vy + 16, TILE - 20, TILE - 26);
       this.label(vx + TILE / 2, vy + TILE - 6, 'vault', '#cfd6e4', 10);
     }
+    // puzzle pieces and the reward case (hidden in the dark like everything else)
+    if (b.puzzle) {
+      const pz = b.puzzle;
+      for (const q of pz.pieces) {
+        if (!b.canSee(q) || (pz.kind === 'masks' && q.done)) continue;
+        const cx = q.x * TILE + TILE / 2, cy = q.y * TILE + TILE / 2;
+        if (pz.kind === 'braziers') {
+          g.fillStyle(0x5a4a3a, 1).fillRect(cx - 10, cy + 2, 20, 10);
+          if (q.done) g.fillStyle(0xffa040, 0.95).fillTriangle(cx, cy - 16, cx - 8, cy + 2, cx + 8, cy + 2);
+          this.label(cx, cy + 20, q.label, q.done ? '#ffcf7a' : '#b8a890', 10);
+        } else if (pz.kind === 'gongs') {
+          const r = [15, 12, 9, 6][pz.pieces.indexOf(q)] ?? 9;
+          g.fillStyle(q.done ? 0xe8c060 : 0xa88a40, 1).fillCircle(cx, cy - 2, r);
+          g.lineStyle(2, 0x3a2e18, 1).strokeCircle(cx, cy - 2, r);
+          this.label(cx, cy + 20, q.label, '#e0d0a0', 10);
+        } else if (pz.kind === 'plates') {
+          const down = (q.pressed ?? 0) > 0;
+          g.fillStyle(down ? 0x6a8a6a : 0x7a7a86, 1).fillRect(cx - 16, cy - 16, 32, 32);
+          g.lineStyle(2, down ? 0x9ae09a : 0x3a3a44, 1).strokeRect(cx - 16, cy - 16, 32, 32);
+          this.label(cx, cy + 22, down ? `down ${q.pressed}` : 'plate', '#d0d4dc', 10);
+        } else {
+          g.fillStyle(0xe8e0c8, 0.95).fillEllipse(cx, cy, 18, 22);
+          this.label(cx, cy + 20, q.label, '#e8e0c8', 10);
+        }
+      }
+      if (b.canSee(pz.case)) {
+        const kx = pz.case.x * TILE, ky = pz.case.y * TILE;
+        g.fillStyle(pz.solved ? 0x2e4a46 : 0x2a8a7c, 1).fillRect(kx + 12, ky + 12, TILE - 24, TILE - 22);
+        g.lineStyle(2, 0x4fe0c8, pz.solved ? 0.4 : 1).strokeRect(kx + 12, ky + 12, TILE - 24, TILE - 22);
+        this.label(kx + TILE / 2, ky + TILE - 6, pz.solved ? 'open' : 'case', '#a8f0e4', 10);
+      }
+    }
     // start orb (leave early, losing today's finds) and boss orb (clears the floor)
     const orb = (p: { x: number; y: number }, color: number, text: string) => {
       const ox = p.x * TILE + TILE / 2;
