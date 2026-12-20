@@ -186,7 +186,7 @@ export interface BattleOptions {
   difficulty?: number;
   /** A fight outside the tower (the palisade, the corrupted tower): these foes, no boss, beat them all. */
   guard?: { enemies: EnemyType[] };
-  /** Corruption's aura: each of your turns drains this share of max HP (never below 1) and takes this much Move. */
+  /** Standing in the corruption's slime: each of your turns drains this share of max HP (never below 1). Slow is unused. */
   aura?: { drain: number; slow: number };
 }
 
@@ -372,7 +372,7 @@ export class Battle {
     if (!this.guard && floor >= 5) this.addVariety();
     if (this.guard) {
       for (const u of this.units) if (u.kind === 'enemy') u.awake = true;
-      this.push({ kind: 'info', text: this.aura ? `The corruption's aura presses on you: ${Math.round(this.aura.drain * 100)}% HP drained each turn${this.aura.slow ? `, ${this.aura.slow} less Move` : ''}.` : `Night watch: ${layout.enemies.length} shapes come out of the dark toward the palisade.` });
+      this.push({ kind: 'info', text: this.aura ? (this.aura.drain > 0 ? `${layout.enemies.length} foes come at you. The purple slime underfoot drains ${(this.aura.drain * 100).toFixed(1)}% HP from each hero every turn${this.aura.slow ? `, and takes ${this.aura.slow} Move` : ''}.` : `${layout.enemies.length} foes come at you. The ground here is still clear of slime.`) : `Night watch: ${layout.enemies.length} shapes come out of the dark toward the palisade.` });
     } else {
       this.push({ kind: 'info', text: `${this.party.length > 1 ? 'Your party enters' : 'You enter'} Floor ${floor}${floor >= 5 ? `, in ${bandOf(floor).name}` : ''}. It feels ${difficultyFeel(this.difficulty)} (x${this.difficulty.toFixed(2)}).` });
       if (this.event) this.push({ kind: 'info', text: EVENT_TEXT[this.event] });
@@ -1189,7 +1189,7 @@ export class Battle {
     if (this.aura && this.aura.drain > 0) {
       for (const h of this.livingHeroes()) {
         const d = Math.min(h.hp - 1, Math.max(1, Math.round(h.maxHp * this.aura.drain)));
-        if (d > 0) { h.hp -= d; this.push({ kind: 'attack', targetId: h.id, amount: d, text: `The aura drains ${d} HP from ${h.name}.` }); }
+        if (d > 0) { h.hp -= d; this.push({ kind: 'attack', targetId: h.id, amount: d, text: `The slime drains ${d} HP from ${h.name}.` }); }
       }
     }
     if (enemyTurn) this.push({ kind: 'phase', side: 'player', text: `Your turn (turn ${this.turn})` });

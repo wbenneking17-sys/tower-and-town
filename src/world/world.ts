@@ -30,8 +30,6 @@ export const OUTSIDE_HOURS = 9;
 /** A new town can't lose a level to a dry fountain in its first week. */
 /** A new town's fountain: enough for ten days of level 1 upkeep with nobody climbing. */
 export const START_RESERVE = 1000;
-/** Nights the corruption takes to creep over the fountain of a level 0 town. */
-export const CREEP_NIGHTS = 3;
 
 export type WorldPhase = 'town' | 'tower' | 'chooseHero' | 'noHeroes' | 'fallen';
 
@@ -45,8 +43,6 @@ export interface TownState {
   peak?: number;
   /** Buildings lost when the town dropped a level, kept for when it climbs back. */
   lost?: Array<Building & { addedAt: number }>;
-  /** Nights the corruption has been creeping toward the fountain of a level 0 town. */
-  creep?: number;
 }
 
 export interface JournalEntry {
@@ -103,6 +99,34 @@ export interface CorruptTower {
   exposedUntil: number;
   cleansePaid: number;
   cleansed: boolean;
+  /** How far the purple slime has spread from the tower toward town, in hours of road (0 to hours). */
+  slime?: number;
+  /** The slime band the town last saw, for morning notices. */
+  slimeBand?: SlimeBand;
+}
+
+/** How close the slime is to town. */
+export type SlimeBand = 'far' | 'horizon' | 'doorstep' | 'inTown';
+/** Hours of road the slime already covers around a new corrupted tower. */
+export const SLIME_START = 1;
+/** Hours of road the slime spreads each night: faster as the tower ages, and faster still if no one raids it. */
+export function slimeSpread(age: number, unraidedDays: number): number {
+  return (0.12 + 0.06 * towerStage(age)) * (unraidedDays > 20 ? 1.5 : 1);
+}
+/** With nothing in its fountain to resist, the slime races over a town at least this fast. */
+export const SLIME_UNRESISTED = 0.3;
+/** The fountain pushes the slime back in a circle this many hours of road around town, wider at each level. */
+export function pushRadius(level: number): number {
+  return level <= 0 ? 0 : 0.75 * level;
+}
+/** The slime's HP drain each turn for a hero standing in it. Same interval always; thicker slime, where it has
+ *  covered the ground longer, drains harder. depth: hours of road behind the slime's front. */
+export function slimeDrain(depth: number): number {
+  if (depth <= 0) return 0;
+  return Math.round(Math.min(0.05, 0.01 + 0.012 * depth) * 1000) / 1000;
+}
+export function slimeBandFor(hoursFromTown: number): SlimeBand {
+  return hoursFromTown <= 0 ? 'inTown' : hoursFromTown <= 1 ? 'doorstep' : hoursFromTown <= 2 ? 'horizon' : 'far';
 }
 
 /** A heart grown over the town's own fountain. */
@@ -121,10 +145,9 @@ export const WAVE_LEVEL = 4;
 export function cleanseNeed(age: number): number {
   return 1500 + 500 * towerStage(age);
 }
-/** The aura near a corrupted tower: stronger at its heart and as it ages. */
-export function auraFor(age: number, atHeart: boolean): { drain: number; slow: number } {
-  const st = towerStage(age);
-  return { drain: (0.02 + 0.01 * st) * (atHeart ? 1 : 0.5), slow: atHeart ? (st >= 2 ? 2 : 1) : st >= 1 ? 1 : 0 };
+/** Standing in the slime at the corrupted tower: the heart sits where it is thickest, the outskirts a little out. */
+export function auraFor(slime: number, atHeart: boolean): { drain: number; slow: number } {
+  return { drain: slimeDrain(atHeart ? slime + 0.5 : slime - 0.3), slow: 0 };
 }
 export const WAVE_DIFFICULTY = 0.85;
 export const HEART_DAYS = 7;
@@ -330,7 +353,7 @@ export class World {
   night: { threat: Threat | null; watch?: 'quiet' | 'repelled' | 'fled' | 'lost'; with?: string[] } | null = null;
   /** You are fighting tonight's threat yourself. */
   watching = false;
-  corrupt: CorruptTower = { name: 'the Greyfen Spire', hours: 4, age: 10, lastRaidDay: 0, stacked: 0, nextWaveDay: null, lastWaveDay: null, exposedUntil: 0, cleansePaid: 0, cleansed: false };
+  corrupt: CorruptTower = { name: 'the Greyfen Spire', hours: 4, age: 10, lastRaidDay: 0, stacked: 0, nextWaveDay: null, lastWaveDay: null, exposedUntil: 0, cleansePaid: 0, cleansed: false, slime: SLIME_START, slimeBand: 'far' };
   heart: FountainHeart | null = null;
   /** A fight away from the tower floors: raiding the corrupted tower, or the heart over our fountain. */
   raid: 'outskirts' | 'heart' | 'fountainHeart' | null = null;
@@ -1198,7 +1221,7 @@ export class World {
     this.phase = 'tower';
     this.party = crew.map((p) => p.id);
     this.battle = new Battle(crew.map((p) => p.hero!), threat.floor, (this.seed ^ Math.imul(this.day, 0x27d4eb2d) ^ this.rng.int(0, 0xffff)) >>> 0, {
-      guard: { enemies: threat.enemies }, difficulty: threat.difficulty ?? NIGHT_DIFFICULTY, heroes: crew.map((p) => ({ bonus: this.tripBonus(p) })), trip: this.trip,
+      guard: { enemies: threat.enemies }, difficulty: threat.difficulty ?? NIGHT_DIFFICULTY, heroes: crew.map((p) => ({ bonus: this.tripBonus(p) })), trip: this.trip, aura: this.townAura(),
     });
     if (threat.wave) this.battle.log.push({ kind: 'info', text: `It's a wave from ${this.corrupt.name}!${threat.thinned ? ` The palisade guards cut down ${threat.thinned} first.` : ''}` });
     return this.battle;
@@ -1220,7 +1243,7 @@ export class World {
   /** NPC guards fight off-screen with the same rules as climbs. Returns whether they held. */
   private npcDefend(guards: Person[], threat: Threat): { held: boolean; lines: string[] } {
     const b = new Battle(guards.map((p) => p.hero!), threat.floor, (this.seed ^ Math.imul(this.day, 0x165667b1) ^ this.rng.int(0, 0xffff)) >>> 0, {
-      guard: { enemies: threat.enemies }, difficulty: threat.difficulty ?? NIGHT_DIFFICULTY, heroes: guards.map((p) => ({ bonus: trainingBonus(p) })),
+      guard: { enemies: threat.enemies }, difficulty: threat.difficulty ?? NIGHT_DIFFICULTY, heroes: guards.map((p) => ({ bonus: trainingBonus(p) })), aura: this.townAura(),
     });
     let fled = false;
     for (let t = 0; t < 60 && b.phase === 'player'; t++) {
@@ -1383,7 +1406,7 @@ export class World {
     const enemies: EnemyType[] = [];
     for (let i = 0; i < 4 + st; i++) enemies.push(st >= 2 && i === 0 ? 'behemoth' : st >= 1 && this.rng.chance(0.3) ? 'skulker' : 'husk');
     this.battle = new Battle(party.map((p) => p.hero!), towerFloor(c.age), this.floorSeed(77), {
-      guard: { enemies }, aura: auraFor(c.age, false), difficulty: 1, heroes: party.map((p) => ({ bonus: this.tripBonus(p) })), trip: this.trip,
+      guard: { enemies }, aura: auraFor(this.slime(), false), difficulty: 1, heroes: party.map((p) => ({ bonus: this.tripBonus(p) })), trip: this.trip,
     });
     this.spend(Math.max(0, 9 * 60 - this.time));
     return this.battle;
@@ -1406,7 +1429,7 @@ export class World {
     });
     this.raid = 'heart';
     this.battle = new Battle(party.map((p) => p.hero!), towerFloor(c.age), this.floorSeed(78), {
-      guard: { enemies }, aura: auraFor(c.age, true), difficulty: 1, heroes: opts, trip: this.trip!,
+      guard: { enemies }, aura: auraFor(this.slime(), true), difficulty: 1, heroes: opts, trip: this.trip!,
     });
     return this.battle;
   }
@@ -1428,7 +1451,7 @@ export class World {
     this.phase = 'tower';
     this.raid = 'fountainHeart';
     this.battle = new Battle(party.map((p) => p.hero!), 2 + this.town.level, this.floorSeed(79), {
-      guard: { enemies: ['heart', 'husk', 'husk'] }, aura: { drain: 0.02, slow: 0 }, difficulty: 1, heroes: party.map((p) => ({ bonus: this.tripBonus(p) })), trip: this.trip,
+      guard: { enemies: ['heart', 'husk', 'husk'] }, aura: { drain: Math.max(0.02, slimeDrain(this.slimeDepthAtTown() + 0.5)), slow: 0 }, difficulty: 1, heroes: party.map((p) => ({ bonus: this.tripBonus(p) })), trip: this.trip,
     });
     return this.battle;
   }
@@ -1438,6 +1461,7 @@ export class World {
     if (this.raid === 'heart' && b.phase === 'cleared') {
       c.age = Math.max(0, c.age - 20);
       c.lastRaidDay = this.day;
+      c.slime = Math.max(0, this.slime() - 1.5);
       c.exposedUntil = this.day + 3;
       if (c.nextWaveDay !== null) c.nextWaveDay += 7;
       this.notices.push(`The heart of ${c.name} is down. The tower shrinks back. For 3 days its fountain is open: deposit ${cleanseNeed(c.age) - c.cleansePaid} Value there to cleanse it for good.`);
@@ -1445,7 +1469,8 @@ export class World {
     } else if (this.raid === 'outskirts' && b.phase === 'cleared') {
       c.age = Math.max(0, c.age - 3);
       c.lastRaidDay = this.day;
-      this.notices.push(`You cleared the outskirts of ${c.name}. It shrinks back a little.`);
+      c.slime = Math.max(0, this.slime() - 0.25);
+      this.notices.push(`You cleared the outskirts of ${c.name}. It and its slime shrink back a little.`);
     } else if (this.raid === 'fountainHeart' && b.phase === 'cleared' && this.heart) {
       this.heart.down = true;
       this.notices.push(`The heart over the fountain is dead. Deposit ${this.heart.need - this.heart.paid} more Value before day ${this.heart.due} to clear the corruption.`);
@@ -1484,7 +1509,7 @@ export class World {
       }
     }
     for (const b of this.town.buildings) if ((b.damaged ?? 0) > 0) b.damaged! -= 1;
-    this.creepTick();
+    this.slimeTick();
     const h = this.heart;
     if (h && this.day > h.due) {
       this.phase = 'fallen';
@@ -1492,28 +1517,72 @@ export class World {
     }
   }
 
-  /** The corruption grows over the ground like a purple slime. A town with anything in its fountain holds it back;
-   *  a level 0 town offers no resistance, and in a few nights the slime reaches the fountain. */
-  private creepTick(): void {
+  /** Hours of road the slime covers from the corrupted tower. */
+  slime(): number {
+    return this.corrupt.slime ?? SLIME_START;
+  }
+  /** Hours of road between the slime's front and the town walls (0 once it is in town). */
+  slimeFromTown(): number {
+    return Math.max(0, this.corrupt.hours - this.slime());
+  }
+  /** How far past the walls the slime has spread, in hours: how thick it is in town. */
+  slimeDepthAtTown(): number {
+    return Math.max(0, this.slime() - this.corrupt.hours);
+  }
+  /** A fight at the palisade drains HP only once the slime has reached the town. */
+  townAura(): { drain: number; slow: number } | undefined {
+    const d = slimeDrain(this.slimeDepthAtTown() + (this.slimeBand() === 'inTown' ? 0.01 : 0));
+    return d > 0 ? { drain: d, slow: 0 } : undefined;
+  }
+  slimeBand(): SlimeBand {
+    return slimeBandFor(this.corrupt.hours - this.slime());
+  }
+  /** Nights until the slime reaches the fountain of a level 0 town, at the speed it would move tonight. */
+  slimeNightsToFountain(): number {
+    const c = this.corrupt;
+    const rate = Math.max(SLIME_UNRESISTED, slimeSpread(c.age, this.day - c.lastRaidDay));
+    return Math.max(1, Math.ceil((c.hours - this.slime()) / rate - 1e-9));
+  }
+
+  /** The corruption grows over the ground and trees like a purple slime, thicker where it has been longest.
+   *  The fountain pushes it back in a circle that widens with the town's level. A level 0 town offers no
+   *  resistance, and once the slime reaches its fountain a heart grows there. */
+  private slimeTick(): void {
+    const c = this.corrupt;
     const t = this.town;
-    if (this.heart) return;
-    if (t.level > 0 || this.corrupt.cleansed) {
-      if (t.creep) {
-        t.creep = Math.max(0, t.creep - 1);
-        if (!t.creep) this.notices.push('The purple slime around the town has dried and flaked away.');
-      }
-      return;
+    let s = this.slime();
+    if (c.cleansed) {
+      s = Math.max(0, s - 0.25);
+    } else {
+      const spread = slimeSpread(c.age, this.day - c.lastRaidDay);
+      const edge = c.hours - pushRadius(t.level);
+      if (t.level <= 0) s = Math.min(c.hours + 1, s + Math.max(spread, SLIME_UNRESISTED));
+      else if (s > edge) s = Math.max(edge, s - 0.25);
+      else s = Math.min(edge, s + spread);
     }
-    t.creep = (t.creep ?? 0) + 1;
-    if (t.creep >= CREEP_NIGHTS) {
-      t.creep = 0;
-      this.growHeart(`The corruption has crept over the empty fountain.`);
-      return;
+    c.slime = Math.round(s * 1000) / 1000;
+    if (!c.cleansed && t.level <= 0 && s >= c.hours && !this.heart) {
+      this.growHeart('The purple slime has crept over the empty fountain.');
     }
-    const left = CREEP_NIGHTS - t.creep;
-    this.notices.push(t.creep === 1
-      ? `With the fountain empty, a thin purple slime creeps in from ${this.corrupt.name} over the fields. It will reach the fountain in ${left} night${left === 1 ? '' : 's'} unless something is deposited.`
-      : `The purple slime is thick on the streets now. It will reach the fountain in ${left} night${left === 1 ? '' : 's'}.`);
+    // Townsfolk feel it before they see it: a queasy wrongness when it is close.
+    const band = this.slimeBand();
+    const sick = band === 'inTown' ? 3 : band === 'doorstep' ? 1 : 0;
+    if (sick) for (const p of this.townsfolk()) if (!p.gone) p.mood = Math.max(25, p.mood - sick);
+    if (band !== c.slimeBand) {
+      const closer = ['far', 'horizon', 'doorstep', 'inTown'].indexOf(band) > ['far', 'horizon', 'doorstep', 'inTown'].indexOf(c.slimeBand ?? 'far');
+      const msg: Record<SlimeBand, string> = {
+        far: `The purple slime has drawn back toward ${c.name}.`,
+        horizon: closer ? `From the walls you can see it now: a thin purple sheen on the far fields and trees, spreading from ${c.name}.` : `The slime has pulled back to the far fields.`,
+        doorstep: closer ? `The purple slime has reached the fields outside the walls. Folk feel queasy, and something about the air feels wrong.` : `The slime has drawn back from inside the walls to the fields outside.`,
+        inTown: `The purple slime is in the streets now, thick and glistening. The fountain is next${this.heart ? '' : ` in ${this.slimeNightsToFountain()} night${this.slimeNightsToFountain() === 1 ? '' : 's'}`}.`,
+      };
+      this.notices.push(msg[band]);
+      c.slimeBand = band;
+    }
+    if (t.level <= 0 && !this.heart && !c.cleansed && band !== 'inTown') {
+      const n = this.slimeNightsToFountain();
+      this.notices.push(`With the fountain empty, nothing holds the slime back. It will reach the fountain in about ${n} night${n === 1 ? '' : 's'} unless something is deposited.`);
+    }
   }
 
   /** Groups free heroes into parties of up to four who like each other enough; the rest climb alone. */

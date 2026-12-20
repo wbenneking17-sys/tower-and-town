@@ -4,7 +4,7 @@ import { generateItem } from '../src/core/items';
 import { Rng } from '../src/core/rng';
 import { jobSlots, rollExtraBuildings } from '../src/world/buildings';
 import { years } from '../src/world/people';
-import { CREEP_NIGHTS, DINNER, World, levelFor, levelThreshold, floorHours, heroRoom, heroesNeeded, levelCost, upkeep } from '../src/world/world';
+import { DINNER, World, levelFor, levelThreshold, floorHours, heroRoom, heroesNeeded, levelCost, upkeep } from '../src/world/world';
 
 const make = (seed = 7) => World.create(seed, 'Tamsin', 'f');
 
@@ -238,8 +238,8 @@ describe('the tower from town', () => {
     w.endDay();
     expect(w.town.level).toBe(0);
     expect(w.heart).toBeNull();
-    // The corruption creeps in over a few nights, then takes the fountain.
-    for (let i = 0; i < CREEP_NIGHTS - 1; i++) { w.night = { threat: null }; w.endDay(); }
+    // Nothing holds the slime back now: it reaches the fountain, then takes it.
+    for (let i = 0; i < 20 && !w.heart; i++) { w.night = { threat: null }; w.endDay(); }
     expect(w.heart).not.toBeNull();
   });
 
@@ -247,7 +247,9 @@ describe('the tower from town', () => {
     const w = make();
     w.town.reserve = 0; w.night = { threat: null }; w.setAssignment('brannoc', 'rest'); w.endDay();
     expect(w.town.level).toBe(0);
-    expect(w.town.creep).toBe(1);
+    const s0 = w.slime();
+    w.night = { threat: null }; w.endDay();
+    expect(w.slime()).toBeGreaterThan(s0);
     w.town.reserve = 1; w.night = { threat: null }; w.endDay();
     expect(w.town.level).toBe(1);
     expect(w.heart).toBeNull();

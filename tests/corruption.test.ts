@@ -16,7 +16,8 @@ describe('corruption', () => {
     w.night = { threat: null }; w.endDay();
     expect(w.corrupt.age).toBe(a0 + 2.5);
     expect(towerStage(10)).toBe(0); expect(towerStage(45)).toBe(1); expect(towerStage(70)).toBe(2);
-    expect(auraFor(70, true).drain).toBeGreaterThan(auraFor(10, false).drain);
+    expect(auraFor(3, true).drain).toBeGreaterThan(auraFor(1, false).drain);
+    expect(auraFor(1, false).slow).toBe(0);
   });
 
   it('a small town only sees strays; from level 4 waves come every 8 to 12 days', () => {

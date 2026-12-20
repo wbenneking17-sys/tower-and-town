@@ -116,6 +116,31 @@ export class TownScene extends Phaser.Scene {
     for (let i = 0; i < 40; i++) g.fillStyle(0x3a5a40, 0.25).fillCircle((i * 97) % VIEW_W, (i * 61) % VIEW_H, 10);
     g.fillStyle(night ? 0x1c3448 : 0x2f5d7c, 1).fillRect(0, 0, TILE * 1.2, VIEW_H);
     g.fillStyle(0x9fc3d8, 0.2).fillRect(TILE * 1.2 - 4, 0, 4, VIEW_H);
+    // the corruption's purple slime on the ground and trees outside the walls, thicker as it nears
+    const band = w.slimeBand();
+    const outside = (x: number, y: number) => x < WALL.x - 8 || x > WALL.x + WALL.w + 8 || y < WALL.y - 8 || y > WALL.y + WALL.h + 8;
+    if (band !== 'far') {
+      const a = band === 'horizon' ? 0.16 : band === 'doorstep' ? 0.38 : 0.55;
+      const n = band === 'horizon' ? 40 : 90;
+      for (let i = 0; i < n; i++) {
+        const x = (i * 131 + 17) % VIEW_W;
+        const y = (i * 71 + 29) % VIEW_H;
+        if (x < TILE * 1.2 + 6 || !outside(x, y)) continue;
+        if (band === 'horizon' && Math.min(x - TILE * 1.2, VIEW_W - x, y, VIEW_H - y) > 70) continue;
+        g.fillStyle(0x8a3fb5, a).fillCircle(x, y, 12 + (i % 5) * 4);
+      }
+      // a creeping fringe along the edges of the land, deeper as it nears
+      const reach = band === 'horizon' ? 10 : band === 'doorstep' ? 26 : 34;
+      const fringe = (x: number, y: number, i: number) => g.fillStyle(0x8a3fb5, a + 0.1).fillCircle(x, y, reach * (0.7 + ((i * 37) % 10) / 15));
+      for (let x = TILE * 1.2, i = 0; x <= VIEW_W; x += 18, i++) { fringe(x, 0, i); fringe(x, VIEW_H, i + 3); }
+      for (let y = 0, i = 0; y <= VIEW_H; y += 18, i++) fringe(VIEW_W, y, i + 5);
+      if (band !== 'horizon') for (let y = 0, i = 0; y <= VIEW_H; y += 22, i++) g.fillStyle(0x8a3fb5, a * 0.6).fillCircle(TILE * 1.2 + 6 + ((i * 29) % 30), y, 8 + (i % 3) * 4);
+      for (let i = 0; i < 40; i++) {
+        const x = (i * 97) % VIEW_W;
+        const y = (i * 61) % VIEW_H;
+        if (x > TILE * 1.2 && outside(x, y)) g.fillStyle(0x6a2a8a, a).fillCircle(x, y, 10);
+      }
+    }
     // the walled town is a little brighter: trodden ground inside the palisade
     g.fillStyle(night ? 0x22301f : 0x3a5236, 1).fillRect(WALL.x, WALL.y, WALL.w, WALL.h);
     // gravel paths from level 2, cobbles from level 4; they all lead to the fountain
@@ -208,6 +233,14 @@ export class TownScene extends Phaser.Scene {
       });
     }
 
+    // once the slime is in the streets, it glistens over everything inside the walls too
+    if (band === 'inTown') {
+      for (let i = 0; i < 50; i++) {
+        const x = WALL.x + ((i * 113 + 41) % WALL.w);
+        const y = WALL.y + ((i * 67 + 13) % WALL.h);
+        g.fillStyle(0x8a3fb5, 0.3).fillCircle(x, y, 10 + (i % 4) * 5);
+      }
+    }
     if (night) g.fillStyle(0x0a0f20, 0.35).fillRect(0, 0, VIEW_W, VIEW_H);
 
     // hover label

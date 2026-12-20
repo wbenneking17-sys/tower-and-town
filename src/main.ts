@@ -14,7 +14,7 @@ import { jobName } from './world/jobs';
 import type { JobId } from './world/jobs';
 import { feeling, feelingWord, moodWord, partnerOf, years } from './world/people';
 import type { Assignment, Gender, Person } from './world/people';
-import { BESTIARY, CHEST_SLOTS, TOWER_STAGES, WAVE_LEVEL, cleanseNeed, towerFloor, towerStage, DINNER, CREEP_NIGHTS, MEALS, SOAK_PRICE, SPAR_PRICE, TOWER_CLOSES, World, heroesNeeded, levelThreshold, upkeep } from './world/world';
+import { BESTIARY, CHEST_SLOTS, TOWER_STAGES, WAVE_LEVEL, cleanseNeed, towerFloor, towerStage, pushRadius, DINNER, MEALS, SOAK_PRICE, SPAR_PRICE, TOWER_CLOSES, World, heroesNeeded, levelThreshold, upkeep } from './world/world';
 import type { MealId } from './world/world';
 
 const side = document.getElementById('side')!;
@@ -497,6 +497,7 @@ function corruptionPanel(w: World): HTMLElement {
   }
   const st = towerStage(c.age);
   box.append(el('div', { class: 'small' }, `${c.name}, ${c.hours} hours' walk away: a ${TOWER_STAGES[st]} corrupted tower. Its troops fight like floor ${towerFloor(c.age)}.`));
+  box.append(slimeRoad(w));
   box.append(el('div', { class: 'tiny' }, w.town.level < WAVE_LEVEL
     ? `It ignores a town this small. Only stray corruption beasts reach us at night. From level ${WAVE_LEVEL}, it will send waves.`
     : `It sends waves every week or two, never announced. ${c.lastWaveDay ? `The last came ${w.day - c.lastWaveDay} day${w.day - c.lastWaveDay === 1 ? '' : 's'} ago.` : 'None has come yet.'}${c.stacked ? ` ${c.stacked} got through in a row; the next will be bigger.` : ''}`));
@@ -508,8 +509,27 @@ function corruptionPanel(w: World): HTMLElement {
     box.append(button(`Carry your whole bag there (Value ${v})`, () => { const n = w.depositCorrupt(bag.map((i) => i.id)); message = n ? `You pour ${n} Value into the corrupted fountain.` : 'Nothing to deposit.'; saveWorld(); render(); }, { cls: 'small', disabled: !bag.length }));
   }
   const can = w.canRaid();
-  box.append(button(can.ok ? `Raid ${c.name}` : can.reason ?? 'Not now', () => { selectedAbility = null; message = ''; tripSummary = []; overlay = null; w.startRaid(); saveWorld(); render(); }, { cls: 'small', disabled: !can.ok, title: 'A day trip with your party. Fight through the outskirts, then push on to the heart. The aura drains HP and slows you. Corruption drops nothing.' }));
+  box.append(button(can.ok ? `Raid ${c.name}` : can.reason ?? 'Not now', () => { selectedAbility = null; message = ''; tripSummary = []; overlay = null; w.startRaid(); saveWorld(); render(); }, { cls: 'small', disabled: !can.ok, title: 'A day trip with your party. Fight through the outskirts, then push on to the heart. The slime there drains HP every turn, harder where it is thick. Corruption drops nothing.' }));
   return box;
+}
+
+/** The road from the corrupted tower to town, with the purple slime's front on it. */
+function slimeRoad(w: World): HTMLElement {
+  const c = w.corrupt;
+  const pct = (h: number) => `${Math.max(0, Math.min(100, (h / c.hours) * 100))}%`;
+  const fill = el('div', { class: 'slime-fill' });
+  fill.style.width = pct(w.slime());
+  const edge = el('div', { class: 'slime-edge', title: 'The fountain holds the slime back this far out' });
+  edge.style.left = pct(c.hours - pushRadius(w.town.level));
+  const road = el('div', { class: 'slime-road' }, fill, w.town.level > 0 ? edge : '', el('span', { class: 'slime-end left' }, 'Spire'), el('span', { class: 'slime-end right' }, 'Town'));
+  const away = w.slimeFromTown();
+  const band = w.slimeBand();
+  const text = band === 'inTown' ? 'The slime is in the streets. Anyone who fights here stands in it.'
+    : band === 'doorstep' ? `The slime covers the fields ${away.toFixed(1)} hours from the walls. Folk feel queasy; the air feels wrong.`
+    : band === 'horizon' ? `A thin purple sheen on the far fields and trees, ${away.toFixed(1)} hours out.`
+    : `The slime covers the land around the Spire, ${away.toFixed(1)} hours from town.`;
+  const hold = w.town.level > 0 ? ` The fountain holds it ${pushRadius(w.town.level).toFixed(2).replace(/\.?0+$/, '')} hours out.` : w.heart ? '' : ` Nothing holds it back: the fountain in about ${w.slimeNightsToFountain()} night${w.slimeNightsToFountain() === 1 ? '' : 's'}.`;
+  return el('div', { class: 'stack tight' }, road, el('div', { class: 'tiny' }, text + hold + ' It drains HP from any hero who fights inside it, harder where it is thick.'));
 }
 
 function renderNoHeroes(): void {
@@ -802,7 +822,7 @@ function renderTownSide(): void {
     bar('gold', Math.max(0, w.town.reserve - floor), next - floor),
     el('div', { class: 'tiny' }, `Level ${L + 1} at ${next} Value in the fountain${L > 1 ? `; it falls to level ${L - 1} below ${floor}` : L === 1 ? '; it falls to level 0 only if the fountain empties' : ''}. Heroes: ${w.heroes().length} (the town needs more than ${L}).`),
     L > 0 && w.town.reserve - dues < floor ? el('div', { class: 'warn' }, L === 1 ? `Tonight's upkeep empties the fountain. Deposit before night or the town falls to level 0.` : `Tonight's upkeep takes the fountain below ${floor}. Deposit before night or the town drops to level ${L - 1}.`) : '',
-    L === 0 && !w.heart ? el('div', { class: 'warn' }, `The fountain is empty and the corruption is creeping in${w.town.creep ? ` (${CREEP_NIGHTS - w.town.creep} night${CREEP_NIGHTS - w.town.creep === 1 ? '' : 's'} left)` : ''}. Deposit anything to bring the town back to level 1.`) : '',
+    L === 0 && !w.heart ? el('div', { class: 'warn' }, `The fountain is empty and the corruption is creeping in${w.slimeBand() === 'inTown' ? ' (it is in the streets)' : ` (about ${w.slimeNightsToFountain()} night${w.slimeNightsToFountain() === 1 ? '' : 's'} away)`}. Deposit anything to bring the town back to level 1.`) : '',
     w.heroes().length < heroesNeeded(L) ? el('div', { class: 'warn' }, `Only ${w.heroes().length} hero${w.heroes().length === 1 ? '' : 'es'}. The town needs at least ${heroesNeeded(L)}.`) : '',
   ));
 
@@ -1274,7 +1294,7 @@ function renderBattle(): void {
     }
   } else if (b.phase === 'cleared' && b.guard && w.raid) {
     controls.append(button('Go home', () => { finishTrip(b); render(); }, { cls: 'primary' }));
-    if (w.raid === 'outskirts') controls.append(button('Push on to the heart', () => { selectedAbility = null; message = ''; w.raidOn(); render(); }, { cls: 'warn-btn', title: 'The aura is stronger at the heart. You recover 30% HP and MP on the way.' }));
+    if (w.raid === 'outskirts') controls.append(button('Push on to the heart', () => { selectedAbility = null; message = ''; w.raidOn(); render(); }, { cls: 'warn-btn', title: 'The slime is thickest at the heart and drains harder. You recover 30% HP and MP on the way.' }));
   } else if (b.phase === 'cleared' && b.guard) {
     controls.append(button('Go back inside and sleep', () => { finishTrip(b); render(); }, { cls: 'primary' }));
   } else if (b.phase === 'cleared') {
@@ -1298,7 +1318,7 @@ function renderBattle(): void {
       el('h2', {}, w.raid === 'outskirts' ? `${w.corrupt.name}: the outskirts` : w.raid === 'heart' ? `${w.corrupt.name}: the heart` : w.raid === 'fountainHeart' ? 'The heart over the fountain' : b.guard ? 'Night watch at the palisade' : `Floor ${b.floor}${b.floor >= 5 ? `: ${bandOf(b.floor).name}` : ''}`),
       !b.guard && b.event ? el('div', { class: 'notice' }, { shrine: 'A shrine glows here. Stand beside it to take a blessing for the rest of the climb.', swarm: 'Swarm: many foes, each weaker than usual.', dark: 'Dark floor: you see only 3 tiles around your heroes.', vault: 'A vault stands here. Beat its elite guardian, then stand beside it to open it.' }[b.event]) : '',
       b.guard
-        ? el('div', { class: 'small' }, w.raid ? `Beat every one of them. The blue orb is the way back.${b.aura ? ` The aura drains ${Math.round(b.aura.drain * 100)}% HP each turn${b.aura.slow ? ` and takes ${b.aura.slow} Move` : ''}.` : ''}` : 'Beat every one of them to keep the town safe. The blue orb is the gate: fall back there and they get in.')
+        ? el('div', { class: 'small' }, w.raid ? `Beat every one of them. The blue orb is the way back.${b.aura ? ` You stand in the purple slime: it drains ${(b.aura.drain * 100).toFixed(1)}% HP each turn.` : ''}` : `Beat every one of them to keep the town safe. The blue orb is the gate: fall back there and they get in.${b.aura ? ` The slime is in the streets: it drains ${(b.aura.drain * 100).toFixed(1)}% HP each turn.` : ''}`)
         : el('div', { class: b.difficulty > 1.1 ? 'warn' : 'small' }, `This floor feels ${difficultyFeel(b.difficulty)} (x${b.difficulty.toFixed(2)}).`),
       b.guard ? '' : el('div', { class: 'tiny' }, `Tower time so far: ${w.tripHours.toFixed(1)} hours. Outside, it is ${w.clock()}.`),
     ),
