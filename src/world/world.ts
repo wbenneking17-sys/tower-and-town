@@ -30,6 +30,8 @@ export const BEDTIME = 22 * 60;
 const BLOCKS = [9 * 60, 12 * 60, 15 * 60, 18 * 60, 21 * 60];
 /** Hours that pass outside while heroes are in the tower (morning to dinner). */
 export const OUTSIDE_HOURS = 9;
+/** Chance an NPC party solves a floor's puzzle on the way through. */
+export const NPC_PUZZLE_CHANCE = 0.25;
 /** A new town can't lose a level to a dry fountain in its first week. */
 /** A new town's fountain: enough for ten days of level 1 upkeep with nobody climbing. */
 export const START_RESERVE = 1000;
@@ -411,6 +413,8 @@ export class World {
   seenEnemies: string[] = [];
   /** Once-a-day services already used today. */
   usedToday: string[] = [];
+  /** Uniques found so far this game (each can be found once). */
+  uniquesFound: string[] = [];
   /** Days left in which the tower is restless after a death (new heroes come more often). */
   stirDays = 0;
   /** Today's finds were split evenly across the party. */
@@ -1043,7 +1047,7 @@ export class World {
     this.phase = 'tower';
     for (const p of party) p.hero!.bagExtra = this.workerSkill('stables', 'stablehand') !== null ? 4 : 0;
     const opts: HeroOptions[] = party.map((p) => ({ bonus: this.tripBonus(p) }));
-    this.battle = new Battle(party.map((p) => p.hero!), 1, this.floorSeed(1), { heroes: opts, trip: this.trip });
+    this.battle = new Battle(party.map((p) => p.hero!), 1, this.floorSeed(1), { heroes: opts, trip: this.trip, uniquesFound: this.uniquesFound });
     // Time passes outside while you climb.
     this.spend(Math.max(0, 9 * 60 - this.time));
     return this.battle;
@@ -1072,7 +1076,7 @@ export class World {
       const u = b.heroUnits().find((x) => b.heroOf(x) === p.hero);
       return { bonus: this.tripBonus(p), carry: u ? { hp: u.hp, mp: u.mp } : undefined };
     });
-    this.battle = new Battle(party.map((p) => p.hero!), b.floor + 1, this.floorSeed(b.floor + 1), { heroes: opts, trip: this.trip! });
+    this.battle = new Battle(party.map((p) => p.hero!), b.floor + 1, this.floorSeed(b.floor + 1), { heroes: opts, trip: this.trip!, uniquesFound: this.uniquesFound });
     return this.battle;
   }
 
@@ -2100,13 +2104,14 @@ export class World {
     const fade = () => {
       for (const p of crew) {
         const hero = p.hero!;
+        for (const it of [...hero.inventory, ...SLOTS.map((s) => hero.equipment[s])]) if (it?.uniqueId && trip.itemIds.has(it.id)) this.uniquesFound = this.uniquesFound.filter((u) => u !== it.uniqueId);
         for (const it of [...hero.inventory]) if (trip.itemIds.has(it.id)) discard(hero, it.id);
         for (const slot of SLOTS) { const it = hero.equipment[slot]; if (it && trip.itemIds.has(it.id)) delete hero.equipment[slot]; }
       }
     };
     for (let f = 1; f <= comfort && crew.length; f++) {
       const b = new Battle(crew.map((p) => p.hero!), f, this.floorSeed(f + 31), {
-        heroes: crew.map((p) => ({ carry: carry.get(p), bonus: trainingBonus(p) })), trip,
+        heroes: crew.map((p) => ({ carry: carry.get(p), bonus: trainingBonus(p) })), trip, uniquesFound: this.uniquesFound,
       });
       // They feel the floor out as they walk in. A hard one sends the careful straight back out the start orb,
       // even though it costs the day's finds; a calculated risk-taker only turns from the hardest; the reckless charge in.
@@ -2148,6 +2153,8 @@ export class World {
         break;
       }
       if (b.phase !== 'cleared') break;
+      // Now and then they work out an obvious puzzle on the way through.
+      if (b.puzzle && !b.puzzle.solved && this.rng.chance(NPC_PUZZLE_CHANCE)) { b.npcSolvePuzzle(); stat('puzzle'); }
       floors = f;
       carry = new Map();
       for (const u of b.livingHeroes()) { const p = crew.find((x) => x.hero === b.heroOf(u)); if (p) carry.set(p, { hp: u.hp, mp: u.mp }); }
@@ -2726,7 +2733,7 @@ export class World {
     const heroes = c.heroIds.map((id) => this.people.find((p) => p.id === id)?.hero);
     if (!heroes.length || heroes.some((h) => !h)) return false;
     this.trip = tripFromSave(c.trip);
-    this.battle = Battle.fromSave(c.battle, heroes as Hero[], this.trip);
+    this.battle = Battle.fromSave(c.battle, heroes as Hero[], this.trip, this.uniquesFound);
     this.party = c.party;
     this.tripHours = c.tripHours;
     this.watching = c.watching;
@@ -2765,6 +2772,7 @@ export class World {
       chest: this.chest,
       seenEnemies: this.seenEnemies,
       usedToday: this.usedToday,
+      uniquesFound: this.uniquesFound,
       stirDays: this.stirDays,
       splitToday: this.splitToday,
       nightsUnguarded: this.nightsUnguarded,
@@ -2786,7 +2794,7 @@ export class World {
       moments: d.moments, climbedToday: d.climbedToday, climbedWith: d.climbedWith ?? [], ateToday: d.ateToday, npcClimbsDone: d.npcClimbsDone,
       climbReports: d.climbReports, lastReport: d.lastReport, election: d.election, pendingChoice: d.pendingChoice,
       openingSeen: d.openingSeen, notices: d.notices,
-      marketStock: d.marketStock ?? [], trader: d.trader ?? null, chest: d.chest ?? [], seenEnemies: d.seenEnemies ?? [], usedToday: d.usedToday ?? [],
+      marketStock: d.marketStock ?? [], trader: d.trader ?? null, chest: d.chest ?? [], seenEnemies: d.seenEnemies ?? [], usedToday: d.usedToday ?? [], uniquesFound: d.uniquesFound ?? [],
       stirDays: d.stirDays ?? 0, splitToday: d.splitToday ?? false, nightsUnguarded: d.nightsUnguarded ?? 0, guardDuty: d.guardDuty ?? null,
       ...(d.corrupt ? { corrupt: d.corrupt } : {}), heart: d.heart ?? null,
       outposts: d.outposts ?? [], settlerOffers: d.settlerOffers ?? [],

@@ -3,10 +3,10 @@ import type { Item, ItemEffect, Rarity, Slot, Stats } from './types';
 import { ALL_RARITIES, RARITIES } from './types';
 
 /** Stat strength by rarity. */
-export const RARITY_POWER: Record<Rarity, number> = { common: 1, uncommon: 1.12, rare: 1.25, epic: 1.4, legendary: 1.6, artifact: 0 };
+export const RARITY_POWER: Record<Rarity, number> = { common: 1, uncommon: 1.12, rare: 1.25, epic: 1.4, legendary: 1.6, artifact: 0, unique: 1.25 };
 /** Fountain Value by rarity. */
-export const RARITY_VALUE: Record<Rarity, number> = { common: 1, uncommon: 1.15, rare: 1.3, epic: 1.6, legendary: 2.2, artifact: 1 };
-export const RARITY_LABEL: Record<Rarity, string> = { common: 'Common', uncommon: 'Uncommon', rare: 'Rare', epic: 'Epic', legendary: 'Legendary', artifact: 'Artifact' };
+export const RARITY_VALUE: Record<Rarity, number> = { common: 1, uncommon: 1.15, rare: 1.3, epic: 1.6, legendary: 2.2, artifact: 1, unique: 6.5 };
+export const RARITY_LABEL: Record<Rarity, string> = { common: 'Common', uncommon: 'Uncommon', rare: 'Rare', epic: 'Epic', legendary: 'Legendary', artifact: 'Artifact', unique: 'Unique' };
 
 /** Older saves called common gear "normal". */
 export function rarityOf(item: { rarity?: string }): Rarity {
@@ -16,7 +16,7 @@ export function rarityOf(item: { rarity?: string }): Rarity {
 /** Drop odds by floor: 70/20/8/1.8/0.2 at the bottom, tilting upward every 10 floors. */
 export function rarityWeights(floor: number): Record<Rarity, number> {
   const t = Math.min(5, Math.floor(floor / 10));
-  return { common: 70 - 2 * t, uncommon: 20 + t, rare: 8 + 0.7 * t, epic: 1.8 + 0.25 * t, legendary: 0.2 + 0.05 * t, artifact: 0 };
+  return { common: 70 - 2 * t, uncommon: 20 + t, rare: 8 + 0.7 * t, epic: 1.8 + 0.25 * t, legendary: 0.2 + 0.05 * t, artifact: 0, unique: 0 };
 }
 
 /** Rolls a rarity. `better` is the chance to step one tier up (chests, elites, vaults); `min` is a floor on the result. */
@@ -112,9 +112,9 @@ function rollEffect(f: number, rng: Rng, rarity: Rarity, strong: boolean, taken:
 }
 
 /** Rolls an original, procedurally named item from a given floor. */
-export function generateItem(floor: number, rng: Rng, opts: { rarity?: Rarity; slot?: Slot; better?: number; min?: Rarity } = {}): Item {
+export function generateItem(floor: number, rng: Rng, opts: { rarity?: Rarity; slot?: Slot; weaponKind?: Item['weaponKind']; better?: number; min?: Rarity } = {}): Item {
   const rarity: Rarity = opts.rarity ?? rollRarity(floor, rng, { better: opts.better, min: opts.min });
-  const candidates = opts.slot ? BASES.filter((b) => b.slot === opts.slot) : BASES;
+  const candidates = opts.slot || opts.weaponKind ? BASES.filter((b) => (!opts.slot || b.slot === opts.slot) && (!opts.weaponKind || b.weaponKind === opts.weaponKind)) : BASES;
   const base = rng.pick(candidates);
   const f = floorScale(floor);
   const boost = RARITY_POWER[rarity];
@@ -223,6 +223,30 @@ export function describeEffect(e: ItemEffect): string {
       return 'Legendary: your first hit on each floor stuns';
     case 'lastStand':
       return 'Legendary: once per floor, a killing blow leaves you at 1 HP';
+    case 'darkSight':
+      return `See ${e.amount} more tiles on dark floors`;
+    case 'trapSense':
+      return 'Spot traps within 2 tiles';
+    case 'stunnedBonus':
+      return `Hits on stunned foes deal ${Math.round(e.pct * 100)}% more`;
+    case 'eliteBonus':
+      return `Hits on elites deal ${Math.round(e.pct * 100)}% more`;
+    case 'bossBonus':
+      return `Hits on bosses deal ${Math.round(e.pct * 100)}% more`;
+    case 'crowdBonus':
+      return `With 2+ foes beside you, your hits deal ${Math.round(e.pct * 100)}% more`;
+    case 'rangedReflect':
+      return `Ranged attackers take ${Math.round(e.pct * 100)}% of their hit back`;
+    case 'regen':
+      return `Recover ${Math.round(e.pct * 100)}% max HP each turn`;
+    case 'landingRest':
+      return `Recover ${Math.round(e.pct * 100)}% more HP and MP on the stairs`;
+    case 'blessingBoost':
+      return `Shrine blessings are ${Math.round(e.pct * 100)}% stronger`;
+    case 'snareProof':
+      return "Snares can't catch you";
+    case 'firstHitWard':
+      return 'The first hit on you each floor does nothing';
   }
 }
 

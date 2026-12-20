@@ -1,6 +1,7 @@
 import { CLASSES, addToInventory, bagLimit, basicAttackRange, equip, heroLevel, moveTiles, totalStats } from './hero';
 import type { AbilityDef, Hero, InvResult } from './hero';
 import { ARTIFACT_FLOOR, artifactChance, generateArtifact, generateItem } from './items';
+import { makeUnique, uniquesLeft } from './uniques';
 import { Rng } from './rng';
 import type { Item, Stats } from './types';
 import { SLOTS, ZERO_STATS } from './types';
@@ -20,6 +21,52 @@ export type FloorEvent = 'shrine' | 'swarm' | 'dark' | 'vault';
 export interface Blessing { label: string; bonus: Partial<Stats> }
 export interface Shrine { x: number; y: number; options: Blessing[]; used: boolean }
 export interface Vault { x: number; y: number; opened: boolean; guardId: string }
+
+/**
+ * Puzzles ride on half of the special floors, one kind for each: shrine floors light braziers in the order carved
+ * on the shrine, vault floors hold pressure plates down together, dark floors gather lost mask pieces back to their
+ * case, and swarm floors strike gongs from the deepest to the highest. Solving one opens a case holding a Unique.
+ * Puzzles are optional: they add no foes and never block the stairs.
+ */
+export type PuzzleKind = 'braziers' | 'plates' | 'masks' | 'gongs';
+export interface PuzzlePiece {
+  x: number;
+  y: number;
+  /** Brazier sign, gong size or mask piece, for the label. */
+  label: string;
+  /** Braziers and gongs: lit or struck in this attempt. Masks: picked up. */
+  done?: boolean;
+  /** Plates: turns it stays down. */
+  pressed?: number;
+}
+export interface Puzzle {
+  kind: PuzzleKind;
+  pieces: PuzzlePiece[];
+  /** Braziers and gongs: the right order, as indexes into pieces. */
+  order: number[];
+  /** Braziers and gongs: how many are right so far. Masks: how many are back in the case. */
+  progress: number;
+  /** Masks picked up and not yet set in the case. */
+  carried: number;
+  /** Where the reward case stands. */
+  case: Point;
+  /** Braziers: someone has read the shrine's carving. */
+  known: boolean;
+  solved: boolean;
+  /** What the case holds: a Unique, or a fine Epic once every Unique has been found. */
+  reward: Item;
+}
+
+/** Share of special floors that carry a puzzle. */
+export const PUZZLE_CHANCE = 0.5;
+/** Pressure plates stay down for this many of your turns after someone steps off. */
+export const PLATE_TURNS = 3;
+/** A wrong brazier or gong jolts the hero for this share of max HP (never below 1 HP). */
+export const PUZZLE_JOLT = 0.08;
+export const PUZZLE_FOR: Record<FloorEvent, PuzzleKind> = { shrine: 'braziers', vault: 'plates', dark: 'masks', swarm: 'gongs' };
+const BRAZIER_SIGNS = ['sun', 'moon', 'star', 'flame'];
+const GONG_SIZES = ['great', 'middle', 'small', 'tiny'];
+const MASK_PIECES = ['brow', 'cheek', 'chin'];
 
 /** The tower changes every five floors: its look, its regulars and its boss. Past floor 20 the bands come back stronger. */
 export interface Band { id: number; name: string; tile: [number, number]; wall: [number, number]; boss: EnemyType; adds: EnemyType[] }
@@ -173,6 +220,7 @@ export interface BattleSave {
   traps: Trap[];
   shrine: Shrine | null;
   vault: Vault | null;
+  puzzle?: Puzzle | null;
   tempWalls: Array<[string, number]>;
 }
 
@@ -232,6 +280,8 @@ export interface BattleOptions {
   guard?: { enemies: EnemyType[]; ground?: GuardGround };
   /** Standing in the corruption's slime: each of your turns drains this share of max HP (never below 1). Slow is unused. */
   aura?: { drain: number; slow: number };
+  /** Ids of the Uniques found so far this game. A solved puzzle adds to it; a Unique that fades on the way out is taken off. */
+  uniquesFound?: string[];
 }
 
 /** A fight on real ground (the town map at the east gate): what stands on each tile, and which tiles block. */
@@ -394,6 +444,9 @@ export class Battle {
   traps: Trap[] = [];
   shrine: Shrine | null = null;
   vault: Vault | null = null;
+  puzzle: Puzzle | null = null;
+  /** The game's list of Uniques found (shared with the world). */
+  uniquesFound: string[] = [];
   /** Walls the Mason raised, by tile, with turns left. */
   tempWalls = new Map<string, number>();
 
@@ -408,6 +461,7 @@ export class Battle {
     this.ground = opts.guard?.ground ?? null;
     this.trip = opts.trip ?? newTrip();
     this.heroOpts = this.party.map((_, i) => opts.heroes?.[i] ?? {});
+    this.uniquesFound = opts.uniquesFound ?? [];
     const layout = opts.guard ? generateGuardLayout(opts.guard.enemies, this.rng, opts.guard.ground) : generateLayout(floor, this.rng);
     this.walls = layout.walls;
     this.startOrb = layout.start;
@@ -417,21 +471,23 @@ export class Battle {
       const u = this.makeHeroUnit(hero, i, spots[i]);
       const carry = this.heroOpts[i].carry;
       if (carry) {
-        u.hp = Math.max(1, Math.min(u.maxHp, Math.round(carry.hp + u.maxHp * LANDING_REST)));
-        u.mp = Math.max(0, Math.min(u.maxMp, Math.round(carry.mp + u.maxMp * LANDING_REST)));
+        const rest = LANDING_REST + itemEffects(hero).reduce((n, e) => (e.kind === 'landingRest' ? n + e.pct : n), 0);
+        u.hp = Math.max(1, Math.min(u.maxHp, Math.round(carry.hp + u.maxHp * rest)));
+        u.mp = Math.max(0, Math.min(u.maxMp, Math.round(carry.mp + u.maxMp * rest)));
       }
       const manaBonus = itemEffects(hero).reduce((n, e) => (e.kind === 'manaOnFloorEntrance' ? n + e.amount : n), 0);
       u.mp = Math.min(u.maxMp, u.mp + manaBonus);
       this.units.push(u);
     });
     for (const e of layout.enemies) this.units.push(this.makeEnemy(e.type, e.x, e.y, e.id));
-    if (!this.guard && floor >= 5) this.addVariety();
+    if (!this.guard && floor >= 5) this.addVariety(seed);
     if (this.guard) {
       for (const u of this.units) if (u.kind === 'enemy') u.awake = true;
       this.push({ kind: 'info', text: this.aura ? (this.aura.drain > 0 ? `${layout.enemies.length} foes come at you. The purple slime underfoot drains ${(this.aura.drain * 100).toFixed(1)}% HP from each hero every turn${this.aura.slow ? `, and takes ${this.aura.slow} Move` : ''}.` : `${layout.enemies.length} foes come at you. The ground here is still clear of slime.`) : `Night watch: ${layout.enemies.length} shapes come out of the dark toward the palisade.` });
     } else {
       this.push({ kind: 'info', text: `${this.party.length > 1 ? 'Your party enters' : 'You enter'} Floor ${floor}${floor >= 5 ? `, in ${bandOf(floor).name}` : ''}. It feels ${difficultyFeel(this.difficulty)} (x${this.difficulty.toFixed(2)}).` });
       if (this.event) this.push({ kind: 'info', text: EVENT_TEXT[this.event] });
+      if (this.puzzle) this.push({ kind: 'info', text: PUZZLE_TEXT[this.puzzle.kind] });
       const elites = this.enemies().filter((e) => e.elite);
       if (elites.length) this.push({ kind: 'info', text: `Something here is stronger than the rest: ${elites.map((e) => e.name).join(', ')}.` });
     }
@@ -479,12 +535,13 @@ export class Battle {
       traps: this.traps,
       shrine: this.shrine,
       vault: this.vault,
+      puzzle: this.puzzle,
       tempWalls: [...this.tempWalls],
     });
   }
 
   /** Picks a saved floor back up exactly where it was, with the same party (in order) and trip. */
-  static fromSave(s: BattleSave, party: Hero[], trip: Trip): Battle {
+  static fromSave(s: BattleSave, party: Hero[], trip: Trip, uniquesFound: string[] = []): Battle {
     const d = structuredClone(s);
     const b = Object.create(Battle.prototype) as Battle;
     Object.assign(b, {
@@ -514,6 +571,8 @@ export class Battle {
       traps: d.traps,
       shrine: d.shrine,
       vault: d.vault,
+      puzzle: d.puzzle ?? null,
+      uniquesFound,
       tempWalls: new Map(d.tempWalls),
     });
     return b;
@@ -566,7 +625,7 @@ export class Battle {
   }
 
   /** Floors from 5 up: elites, traps (from 6), and now and then a special floor. */
-  private addVariety(): void {
+  private addVariety(seed: number): void {
     const regular = () => this.enemies().filter((e) => !e.isBoss);
     if (this.rng.chance(EVENT_CHANCE)) this.event = this.rng.pick(['shrine', 'swarm', 'dark', 'vault'] as const);
     if (this.event === 'swarm') {
@@ -619,17 +678,162 @@ export class Battle {
       }
       this.revealTraps();
     }
+    // Puzzles use their own dice, so a floor without one plays out exactly as it did before puzzles existed.
+    if (this.event) this.addPuzzle(new Rng((seed ^ 0x2c1b3c6d) >>> 0));
+  }
+
+  private addPuzzle(rng: Rng): void {
+    if (!this.event || !rng.chance(PUZZLE_CHANCE)) return;
+    const kind = PUZZLE_FOR[this.event];
+    const pieces: PuzzlePiece[] = [];
+    const avoid = (p: Point) => pieces.every((q) => dist(p, q) >= 2) && dist(p, this.startOrb) >= 2;
+    const caseAt = this.freeTile(3, WIDTH - 4, avoid, rng);
+    if (!caseAt) return;
+    const big = this.floor >= 15 ? 4 : 3;
+    if (kind === 'braziers' || kind === 'gongs') {
+      const labels = kind === 'braziers' ? BRAZIER_SIGNS : GONG_SIZES;
+      for (let i = 0; i < big; i++) {
+        const p = this.freeTile(2, WIDTH - 2, (q) => avoid(q) && dist(q, caseAt) >= 2, rng);
+        if (!p) return;
+        pieces.push({ ...p, label: labels[i] });
+      }
+    } else if (kind === 'masks') {
+      for (const label of MASK_PIECES) {
+        const p = this.freeTile(2, WIDTH - 1, (q) => avoid(q) && dist(q, caseAt) >= 3, rng);
+        if (!p) return;
+        pieces.push({ ...p, label });
+      }
+    } else {
+      // Plates far enough apart that one hero has to run between them before the first one rises.
+      const n = this.party.length >= 3 ? 3 : 2;
+      for (let i = 0; i < n; i++) {
+        const p = this.freeTile(2, WIDTH - 2, (q) => avoid(q) && dist(q, caseAt) >= 2 && pieces.every((o) => dist(o, q) >= 5 && dist(o, q) <= 8), rng);
+        if (!p) return;
+        pieces.push({ ...p, label: 'plate', pressed: 0 });
+      }
+    }
+    // Braziers follow a random order, carved on the shrine. Gongs go from the deepest (great) to the highest.
+    const order = pieces.map((_, i) => i);
+    if (kind === 'braziers') for (let i = order.length - 1; i > 0; i--) { const j = rng.int(0, i); [order[i], order[j]] = [order[j], order[i]]; }
+    const left = uniquesLeft(this.uniquesFound);
+    const reward = left.length ? makeUnique(rng.pick(left), this.floor, rng) : generateItem(this.floor, rng, { rarity: 'epic' });
+    this.puzzle = { kind, pieces, order, progress: 0, carried: 0, case: caseAt, known: false, solved: false, reward };
+  }
+
+  /** Text for the right order, once known: "sun, then star, then moon". */
+  puzzleOrderText(): string {
+    const p = this.puzzle;
+    return p ? p.order.map((i) => p.pieces[i].label).join(', then ') : '';
+  }
+
+  /** A hero has just stepped onto a tile: light, strike, press or pick up whatever puzzle piece is there. */
+  private puzzleStep(h: Unit): void {
+    const pz = this.puzzle;
+    if (!pz || pz.solved || h.hp <= 0) return;
+    // Standing beside the shrine, the carving shows the braziers' order.
+    if (pz.kind === 'braziers' && !pz.known && this.shrine && dist(h, this.shrine) <= 1) {
+      pz.known = true;
+      this.push({ kind: 'info', text: `${h.name} reads the carving on the shrine: light the braziers ${this.puzzleOrderText()}.` });
+    }
+    const i = pz.pieces.findIndex((q) => q.x === h.x && q.y === h.y);
+    if (pz.kind === 'masks') {
+      if (i >= 0 && !pz.pieces[i].done) {
+        pz.pieces[i].done = true;
+        pz.carried += 1;
+        this.push({ kind: 'info', unitId: h.id, text: `${h.name} picks up the ${pz.pieces[i].label} of a broken mask.` });
+      }
+      if (pz.carried > 0 && dist(h, pz.case) <= 1) {
+        pz.progress += pz.carried;
+        this.push({ kind: 'info', unitId: h.id, text: `${h.name} sets ${pz.carried === 1 ? 'a piece' : `${pz.carried} pieces`} back in the case (${pz.progress} of ${pz.pieces.length}).` });
+        pz.carried = 0;
+        if (pz.progress >= pz.pieces.length) this.solvePuzzle(h, 'The mask is whole again. The case swings open.');
+      }
+      return;
+    }
+    if (i < 0) return;
+    const piece = pz.pieces[i];
+    if (pz.kind === 'plates') {
+      const was = (piece.pressed ?? 0) > 0;
+      piece.pressed = PLATE_TURNS;
+      if (!was) this.push({ kind: 'info', unitId: h.id, text: `A plate sinks under ${h.name}'s feet with a grinding sound.` });
+      this.checkPlates(h);
+      return;
+    }
+    if (piece.done) return;
+    const what = pz.kind === 'braziers' ? `the ${piece.label} brazier` : `the ${piece.label} gong`;
+    if (pz.order[pz.progress] === i) {
+      piece.done = true;
+      pz.progress += 1;
+      this.push({ kind: 'info', unitId: h.id, text: pz.kind === 'braziers' ? `${h.name} lights ${what}. It burns steady.` : `${h.name} strikes ${what}. The note hangs in the air.` });
+      if (pz.progress >= pz.order.length) this.solvePuzzle(h, pz.kind === 'braziers' ? 'Every brazier burns. A case slides out of the floor.' : 'The last note rings true. A case rises out of the floor.');
+      return;
+    }
+    // Wrong one: everything goes dark (or silent) again, with a jolt.
+    for (const q of pz.pieces) q.done = false;
+    pz.progress = 0;
+    const amount = Math.min(h.hp - 1, Math.max(1, Math.round(h.maxHp * PUZZLE_JOLT)));
+    if (amount > 0) h.hp -= amount;
+    this.push({ kind: 'attack', targetId: h.id, amount: Math.max(0, amount), text: pz.kind === 'braziers' ? `${what[0].toUpperCase()}${what.slice(1)} flares wrong and burns ${h.name} for ${amount}. Every brazier goes out.` : `${what[0].toUpperCase()}${what.slice(1)} clangs sour and jolts ${h.name} for ${amount}. The other gongs fall silent.` });
+  }
+
+  /** Plates: solved when every plate is down at once. A unit standing on a plate (foes too) holds it down. */
+  private checkPlates(by?: Unit): void {
+    const pz = this.puzzle;
+    if (!pz || pz.kind !== 'plates' || pz.solved) return;
+    for (const q of pz.pieces) if (this.units.some((u) => u.hp > 0 && u.x === q.x && u.y === q.y)) q.pressed = Math.max(q.pressed ?? 0, PLATE_TURNS);
+    if (pz.pieces.every((q) => (q.pressed ?? 0) > 0)) this.solvePuzzle(by ?? this.heroUnit(), 'Every plate is down at once. With a heavy click, a case opens.');
+  }
+
+  /** At the start of your turn, plates nobody stands on rise a little. */
+  private tickPlates(): void {
+    const pz = this.puzzle;
+    if (!pz || pz.kind !== 'plates' || pz.solved) return;
+    for (const q of pz.pieces) {
+      if (this.units.some((u) => u.hp > 0 && u.x === q.x && u.y === q.y)) q.pressed = PLATE_TURNS;
+      else if ((q.pressed ?? 0) > 0) {
+        q.pressed = (q.pressed ?? 0) - 1;
+        if (q.pressed === 0) this.push({ kind: 'info', text: 'A pressure plate grinds back up.' });
+      }
+    }
+    this.checkPlates();
+  }
+
+  /** The case opens and the hero who solved it takes what's inside (or it waits on the case if their bag is full). */
+  private solvePuzzle(h: Unit, text: string): void {
+    const pz = this.puzzle!;
+    pz.solved = true;
+    this.push({ kind: 'info', text });
+    const hero = this.heroOf(h);
+    const item = pz.reward;
+    if (item.uniqueId && !this.uniquesFound.includes(item.uniqueId)) this.uniquesFound.push(item.uniqueId);
+    this.trip.itemIds.add(item.id);
+    const label = item.uniqueId ? `a Unique: ${item.name}` : `${item.name} (Epic)`;
+    if (addToInventory(hero, item)) this.push({ kind: 'loot', text: `${hero.name} takes ${label} (Value ${item.value}).` });
+    else {
+      this.piles.push({ x: pz.case.x, y: pz.case.y, items: [item], coins: 0 });
+      this.push({ kind: 'loot', text: `${hero.name}'s bag is full. ${item.name} waits in the open case.` });
+    }
+  }
+
+  /** An NPC party sometimes works out the floor's puzzle (they can solve an obvious problem now and then). */
+  npcSolvePuzzle(): boolean {
+    const pz = this.puzzle;
+    const h = this.livingHeroes()[0];
+    if (!pz || pz.solved || !h) return false;
+    this.solvePuzzle(h, 'They work out the puzzle, and a case opens.');
+    return true;
   }
 
   /** A random open tile with no unit, orb, trap, shrine or vault on it. */
-  private freeTile(minX: number, maxX: number, ok: (p: Point) => boolean = () => true): Point | null {
+  private freeTile(minX: number, maxX: number, ok: (p: Point) => boolean = () => true, rng: Rng = this.rng): Point | null {
     for (let tries = 0; tries < 200; tries++) {
-      const p = { x: this.rng.int(minX, maxX), y: this.rng.int(0, HEIGHT - 1) };
+      const p = { x: rng.int(minX, maxX), y: rng.int(0, HEIGHT - 1) };
       if (this.isWall(p.x, p.y) || this.unitAt(p.x, p.y)) continue;
       if (p.x === this.startOrb.x && p.y === this.startOrb.y) continue;
       if (this.traps.some((t) => t.x === p.x && t.y === p.y)) continue;
       if (this.shrine && this.shrine.x === p.x && this.shrine.y === p.y) continue;
       if (this.vault && this.vault.x === p.x && this.vault.y === p.y) continue;
+      if (this.puzzle && (this.puzzle.pieces.some((q) => q.x === p.x && q.y === p.y) || (this.puzzle.case.x === p.x && this.puzzle.case.y === p.y))) continue;
       if (!ok(p)) continue;
       return p;
     }
@@ -649,7 +853,7 @@ export class Battle {
   private revealTraps(): void {
     for (const t of this.traps) {
       if (t.revealed) continue;
-      if (this.livingHeroes().some((u) => this.heroOf(u).classId === 'lumen' && dist(u, t) <= 2)) t.revealed = true;
+      if (this.livingHeroes().some((u) => (this.heroOf(u).classId === 'lumen' || itemEffects(this.heroOf(u)).some((e) => e.kind === 'trapSense')) && dist(u, t) <= 2)) t.revealed = true;
     }
   }
 
@@ -663,6 +867,8 @@ export class Battle {
       h.hp = Math.max(0, h.hp - amount);
       this.push({ kind: 'attack', targetId: h.id, amount, text: `Spikes jab up under ${h.name} for ${amount}!` });
       if (h.hp === 0) this.onDeath(h, h);
+    } else if (t.kind === 'snare' && itemEffects(this.heroOf(h)).some((e) => e.kind === 'snareProof')) {
+      this.push({ kind: 'info', unitId: h.id, text: `A snare snaps shut beside ${h.name}'s foot and misses.` });
     } else if (t.kind === 'snare') {
       h.statuses.snare = 1;
       this.push({ kind: 'info', unitId: h.id, text: `A snare catches ${h.name}'s foot. They lose their next Move.` });
@@ -675,7 +881,7 @@ export class Battle {
 
   /** Whether a tile can be seen (a dark floor shows only what is near your heroes). */
   canSee(p: Point): boolean {
-    return this.event !== 'dark' || this.livingHeroes().some((u) => dist(u, p) <= 3);
+    return this.event !== 'dark' || this.livingHeroes().some((u) => dist(u, p) <= 3 + itemEffects(this.heroOf(u)).reduce((n, e) => (e.kind === 'darkSight' ? n + e.amount : n), 0));
   }
 
   /** At the shrine: take one blessing for the whole party, for the rest of today's climb. */
@@ -687,7 +893,12 @@ export class Battle {
     if (!b) return false;
     s.used = true;
     const bl = (this.trip.blessing ??= {});
-    for (const [k, v] of Object.entries(b.bonus)) bl[k as keyof Stats] = (bl[k as keyof Stats] ?? 0) + (v ?? 0);
+    // A Shrinekeeper's Wand in the party makes the blessing stronger.
+    const boost = 1 + Math.max(0, ...this.livingHeroes().map((u) => itemEffects(this.heroOf(u)).reduce((n, e) => (e.kind === 'blessingBoost' ? n + e.pct : n), 0)));
+    for (const [k, v] of Object.entries(b.bonus)) {
+      const add = (v ?? 0) * boost;
+      bl[k as keyof Stats] = (bl[k as keyof Stats] ?? 0) + (k === 'hit' || k === 'crit' ? Math.round(add * 1000) / 1000 : Math.round(add));
+    }
     for (const u of this.livingHeroes()) this.refreshHeroStats(u.heroIdx!);
     this.push({ kind: 'info', text: `The shrine glows. ${b.label} for the rest of today's climb.` });
     return true;
@@ -826,6 +1037,7 @@ export class Battle {
     this.push({ kind: 'move', unitId: h.id, from, to: { x, y }, text: '' });
     this.springTrap(h);
     if (this.phase !== 'player') return true;
+    this.puzzleStep(h);
     this.revealTraps();
     this.updateAwake();
     if (h.hp > 0) this.tryPickups(h);
@@ -988,6 +1200,10 @@ export class Battle {
     let lost = 0;
     for (const hero of this.party) {
       const before = hero.inventory.length;
+      // A Unique that fades goes back to the tower, to be found another day.
+      for (const it of [...hero.inventory, ...SLOTS.map((sl) => hero.equipment[sl])]) {
+        if (it?.uniqueId && this.trip.itemIds.has(it.id)) this.uniquesFound.splice(0, this.uniquesFound.length, ...this.uniquesFound.filter((u) => u !== it.uniqueId));
+      }
       hero.inventory = hero.inventory.filter((i) => !this.trip.itemIds.has(i.id));
       lost += before - hero.inventory.length;
       for (const slot of SLOTS) {
@@ -1021,6 +1237,21 @@ export class Battle {
     let amount = mitigate(raw * (crit ? critMult : 1), target.stats.def);
     if (att.kind === 'hero') {
       for (const e of itemEffects(this.heroOf(att))) if (e.kind === 'elementalDamage') amount += e.amount;
+      // Unique signature effects: more damage against certain foes.
+      let more = 0;
+      for (const e of attFx) {
+        if (e.kind === 'stunnedBonus' && target.statuses.stun > 0) more += e.pct;
+        if (e.kind === 'eliteBonus' && target.elite) more += e.pct;
+        if (e.kind === 'bossBonus' && target.isBoss) more += e.pct;
+        if (e.kind === 'crowdBonus' && this.enemies().filter((o) => dist(o, att) === 1).length >= 2) more += e.pct;
+      }
+      if (more > 0) amount = Math.round(amount * (1 + more));
+    }
+    // Stillwater Mail: the first hit that lands each floor does nothing.
+    if (target.kind === 'hero' && !target.usedThisFloor.includes('firstHitWard') && itemEffects(this.heroOf(target)).some((e) => e.kind === 'firstHitWard')) {
+      target.usedThisFloor.push('firstHitWard');
+      this.push({ kind: 'info', unitId: target.id, text: `${att.name}'s blow slides off ${target.name}'s mail.` });
+      return true;
     }
     if (target.statuses.brace) amount = Math.max(1, Math.round(amount * 0.5));
     target.hp = Math.max(0, target.hp - amount);
@@ -1060,6 +1291,16 @@ export class Battle {
         const back = Math.max(1, Math.round(amount * th));
         att.hp = Math.max(0, att.hp - back);
         this.push({ kind: 'attack', unitId: target.id, targetId: att.id, amount: back, text: `${att.name} is cut by ${target.name}'s thorns for ${back}.` });
+        if (att.hp === 0) this.onDeath(att, target);
+      }
+    }
+    // Mirror Buckler: ranged attackers take some of their hit back.
+    if (target.kind === 'hero' && att.kind === 'enemy' && att.hp > 0 && dist(att, target) > 1) {
+      const rf = itemEffects(this.heroOf(target)).reduce((n, e) => (e.kind === 'rangedReflect' ? n + e.pct : n), 0);
+      if (rf > 0) {
+        const back = Math.max(1, Math.round(amount * rf));
+        att.hp = Math.max(0, att.hp - back);
+        this.push({ kind: 'attack', unitId: target.id, targetId: att.id, amount: back, text: `${target.name}'s buckler throws ${back} back at ${att.name}.` });
         if (att.hp === 0) this.onDeath(att, target);
       }
     }
@@ -1315,6 +1556,12 @@ export class Battle {
       }
     }
     if (enemyTurn) this.push({ kind: 'phase', side: 'player', text: `Your turn (turn ${this.turn})` });
+    for (const h of this.livingHeroes()) {
+      const pct = itemEffects(this.heroOf(h)).reduce((n, e) => (e.kind === 'regen' ? n + e.pct : n), 0);
+      const amt = Math.min(h.maxHp - h.hp, Math.round(h.maxHp * pct));
+      if (amt > 0) { h.hp += amt; this.push({ kind: 'heal', unitId: h.id, amount: amt, text: `${h.name}'s gear mends ${amt} HP.` }); }
+    }
+    this.tickPlates();
     let stunnedAll = true;
     for (const h of this.livingHeroes()) {
       h.moved = false;
@@ -1605,6 +1852,14 @@ const EVENT_TEXT: Record<FloorEvent, string> = {
   swarm: 'The floor crawls with things: many of them, each weaker than usual.',
   dark: 'This floor is dark. You can only see a few tiles around your heroes.',
   vault: 'A sealed vault stands on this floor, watched by a strong guardian.',
+};
+
+/** What the party notices about a puzzle as they walk in. */
+export const PUZZLE_TEXT: Record<PuzzleKind, string> = {
+  braziers: 'Cold braziers stand around the floor, and a sealed case waits among them. The shrine bears a carving.',
+  plates: 'Stone pressure plates are set in the floor, far apart, around a sealed case.',
+  masks: 'An empty mask case stands here. Pieces of the mask lie scattered somewhere in the dark.',
+  gongs: 'Gongs of different sizes hang about the floor around a sealed case. A plaque reads: "From the deepest voice to the highest."',
 };
 
 /** The ground outside the palisade at night: sparse cover, the defenders on the left, foes coming from the right. */
