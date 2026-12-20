@@ -22,7 +22,7 @@ export const CHILD_CHANCE_FULL = 0.01;
 
 /** How many people the town's houses hold. More go up with each level. */
 export function homeRoom(level: number): number {
-  return 6 + 4 * Math.max(1, level);
+  return 8 + 5 * Math.max(1, level);
 }
 
 const CHILD_NAMES: Record<Gender, string[]> = {

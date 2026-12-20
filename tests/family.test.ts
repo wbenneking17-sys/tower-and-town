@@ -73,7 +73,7 @@ describe('children', () => {
     let kid;
     for (let d = 0; d < 120 && !kid; d++) {
       quietNight(w);
-      kid = w.living().find((p) => p.parents);
+      kid = w.living().find((p) => p.parents && p.id !== 'pip');
     }
     expect(kid).toBeTruthy();
     expect(kid!.parents!.sort()).toEqual(['cobb', 'nell']);

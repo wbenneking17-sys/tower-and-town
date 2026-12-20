@@ -44,7 +44,7 @@ export const BUILDING_DEFS: Record<string, BuildingDef> = {
   },
   palisade: {
     id: 'palisade', name: 'Palisade and training yard', pool: 'mandatory', rarity: 'common',
-    jobs: slots({ guard: 1 }, { guard: 2 }, { guard: 2, trainer: 1 }, { guard: 3, trainer: 1 }, { guard: 3, trainer: 1, captain: 1 }),
+    jobs: slots({ guard: 3 }, { guard: 3 }, { guard: 3, trainer: 1 }, { guard: 4, trainer: 1 }, { guard: 4, trainer: 1, captain: 1 }),
     description: 'A crumbling timber wall. Repairs come with town levels, and it becomes stone at level 5.',
   },
   townHall: {

@@ -40,6 +40,7 @@ describe('corruption', () => {
     const w = make();
     w.town.level = WAVE_LEVEL;
     w.setAssignment('brannoc', 'rest');
+    w.setAssignment('garrow', 'rest');
     for (const p of w.living()) if (p.workplace === 'palisade') p.workplace = null;
     for (let i = 0; i < 2; i++) { w.town.reserve = 100000; w.night = { threat: w.makeWave() }; const r = w.endDay(); expect(r.night!.through).toBe(true); }
     expect(w.heart).toBeNull();
@@ -54,6 +55,7 @@ describe('corruption', () => {
   it('kill the heart over the fountain, then deposit, and the town is safe', () => {
     const w = make();
     w.town.level = 1; w.town.reserve = 0; w.day = 20;
+    w.setAssignment('brannoc', 'rest');
     w.night = { threat: null };
     w.endDay();
     expect(w.town.level).toBe(0);

@@ -15,15 +15,20 @@ describe('guarding the town', () => {
     expect(threatChance(20, 5, 1e6, 0)).toBeLessThanOrEqual(0.8);
   });
 
-  it('with two heroes, the NPC takes guard duty unless you set his assignment or take him up', () => {
+  it('Garrow guards from the start; with two heroes, the NPC takes guard duty unless you set his assignment or take him up', () => {
+    const w0 = make();
+    expect(w0.guards().map((p) => p.id)).toEqual(['garrow']);
     const w = make();
+    w.person('garrow').gone = 'left';
     w.pickGuardDuty();
     expect(w.guards().map((p) => p.id)).toEqual(['brannoc']);
     const w2 = make();
+    w2.person('garrow').gone = 'left';
     w2.setAssignment('brannoc', 'climb');
     w2.pickGuardDuty();
     expect(w2.guards().length).toBe(0);
     const w3 = make();
+    w3.person('garrow').gone = 'left';
     w3.time = 9 * 60;
     w3.pickGuardDuty();
     w3.invite('brannoc');
@@ -32,7 +37,7 @@ describe('guarding the town', () => {
 
   it('an unguarded night costs the fountain Value', () => {
     const w = make();
-    w.setAssignment('brannoc', 'rest');
+    w.setAssignment('brannoc', 'rest'); w.setAssignment('garrow', 'rest');
     for (const p of w.living()) if (p.workplace === 'palisade') p.workplace = null;
     w.town.reserve = 1000;
     w.night = { threat: threat() };
@@ -54,7 +59,7 @@ describe('guarding the town', () => {
 
   it('townsfolk guards hold a weak night alone', () => {
     const w = make();
-    w.setAssignment('brannoc', 'rest');
+    w.setAssignment('brannoc', 'rest'); w.setAssignment('garrow', 'rest');
     const dace = w.person('dace');
     dace.proficiency.guard = 0.9;
     w.night = { threat: { enemies: ['gloop', 'gloop'], floor: 1, weak: true, beasts: false } };
@@ -67,7 +72,7 @@ describe('guarding the town', () => {
     let fought = 0;
     for (const seed of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) {
       const w = make(seed);
-      w.setAssignment('brannoc', 'rest');
+      w.setAssignment('brannoc', 'rest'); w.setAssignment('garrow', 'rest');
       const b = w.standWatch();
       if (!b) { expect(w.endDay().night!.lines[0]).toContain('Nothing came'); continue; }
       fought++;

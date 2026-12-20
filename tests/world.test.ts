@@ -9,13 +9,16 @@ import { DINNER, World, levelFor, levelThreshold, floorHours, heroRoom, heroesNe
 const make = (seed = 7) => World.create(seed, 'Tamsin', 'f');
 
 describe('Larkspan Ford at the start', () => {
-  it('is a level 1 town with its five starting buildings, eight townsfolk and you', () => {
+  it('is a level 1 town with its five starting buildings, eleven townsfolk and you', () => {
     const w = make();
     expect(w.town.level).toBe(1);
     expect(w.town.buildings.map((b) => b.defId).sort()).toEqual(['eelWeirs', 'flaxField', 'houses', 'inn', 'palisade']);
-    expect(w.townsfolk().length).toBe(8);
+    expect(w.townsfolk().length).toBe(11);
     expect(w.player().role).toBe('hero');
-    expect(w.heroes().length).toBe(2);
+    expect(w.heroes().length).toBe(3);
+    expect(w.person('garrow').assignment).toBe('guard');
+    expect(w.person('isel').role).toBe('bygone');
+    expect(w.person('pip').parents).toEqual(['cobb', 'nell']);
   });
 
   it('every job is backed by a building slot (heroes excepted)', () => {
@@ -27,7 +30,7 @@ describe('Larkspan Ford at the start', () => {
       expect(slot, `${p.name} as ${p.job}`).toBeTruthy();
       expect(slot!.workers.length).toBeLessThanOrEqual(slot!.slots);
     }
-    expect(w.person('hollis').job).toBeNull();
+    expect(w.living().filter((p) => p.job === 'guard').length).toBe(3);
   });
 
   it('the inn grows from an innkeeper to innkeeper plus two staff at building level 2', () => {

@@ -45,6 +45,10 @@ interface PersonSeed {
   wish: string;
   secret: string;
   hero?: { classId: HeroClassId; level: number };
+  /** A hero who stays home on guard instead of climbing. */
+  assignment?: 'climb' | 'rest' | 'guard';
+  /** A child's parents, by id. */
+  parents?: string[];
 }
 
 const P = (warmth: number, courage: number, greed: number, curiosity: number, pride: number, diligence: number): Personality =>
@@ -54,7 +58,7 @@ export const LARKSPAN_PEOPLE: PersonSeed[] = [
   {
     id: 'brannoc', name: 'Brannoc Tull', gender: 'm', years: 38, job: 'hero', workplace: null, role: 'hero',
     personality: P(0.45, 0.8, 0.2, 0.3, 0.6, 0.85), proficiency: { hero: 0.7, guard: 0.8, captain: 0.75 },
-    coins: 40, mood: 45, ageLimit: 52, hero: { classId: 'bulwark', level: 7 },
+    coins: 40, mood: 45, ageLimit: 52, hero: { classId: 'bulwark', level: 10 },
     wish: 'wants someone to share the climbing with before it breaks him',
     secret: 'counts the grey in his beard every morning and fears his age limit',
   },
@@ -66,10 +70,10 @@ export const LARKSPAN_PEOPLE: PersonSeed[] = [
     secret: 'was mayor until the town slipped and the hall simply vanished',
   },
   {
-    id: 'isel', name: 'Isel Varga', gender: 'f', years: 44, job: 'innkeeper', workplace: 'inn', role: 'townsfolk',
+    id: 'isel', name: 'Isel Varga', gender: 'f', years: 44, job: 'innkeeper', workplace: 'inn', role: 'bygone',
     personality: P(0.85, 0.4, 0.35, 0.6, 0.4, 0.6), proficiency: { innkeeper: 0.55, cook: 0.18, clerk: 0.9, mayor: 0.85, steward: 0.88 },
-    coins: 35, mood: 60, ageLimit: 0,
-    wish: 'wants the inn full every night, the way it was before the slip',
+    coins: 35, mood: 60, ageLimit: 40, hero: { classId: 'lumen', level: 12 },
+    wish: 'wants the inn full every night, the way it was before she stopped climbing',
     secret: 'is a poor cook but keeps immaculate books',
   },
   {
@@ -83,7 +87,7 @@ export const LARKSPAN_PEOPLE: PersonSeed[] = [
     id: 'nell', name: 'Nell Ferrant', gender: 'f', years: 31, job: 'flaxFarmer', workplace: 'flaxField', role: 'townsfolk',
     personality: P(0.7, 0.5, 0.25, 0.4, 0.35, 0.8), proficiency: { flaxFarmer: 0.76, weaver: 0.7, fieldBoss: 0.65 },
     coins: 20, mood: 58, ageLimit: 0,
-    wish: 'wants a child, and the houses to feel less empty',
+    wish: 'wants the houses to feel less empty, and Pip to have friends',
     secret: 'has been sewing small clothes in the evenings',
   },
   {
@@ -101,11 +105,32 @@ export const LARKSPAN_PEOPLE: PersonSeed[] = [
     secret: 'practises with a rusty spear at night when he thinks no one sees',
   },
   {
-    id: 'hollis', name: 'Hollis Brack', gender: 'm', years: 50, job: null, workplace: null, role: 'townsfolk',
-    personality: P(0.4, 0.55, 0.3, 0.3, 0.6, 0.8), proficiency: { clerk: 0.6, smith: 0.78, quarrier: 0.65 },
-    coins: 25, mood: 38, ageLimit: 0,
-    wish: 'wants honest work again since the hall took his clerk job with it',
+    id: 'hollis', name: 'Hollis Brack', gender: 'm', years: 50, job: 'guard', workplace: 'palisade', role: 'townsfolk',
+    personality: P(0.4, 0.55, 0.3, 0.3, 0.6, 0.8), proficiency: { clerk: 0.6, smith: 0.78, quarrier: 0.65, guard: 0.55 },
+    coins: 25, mood: 42, ageLimit: 0,
+    wish: 'wants his clerk work back; he took up a spear at the gate when the hall vanished',
     secret: 'has been mending Isel\'s shutters for free, every week',
+  },
+  {
+    id: 'garrow', name: 'Garrow Hale', gender: 'm', years: 46, job: 'hero', workplace: null, role: 'hero',
+    personality: P(0.5, 0.6, 0.2, 0.25, 0.55, 0.9), proficiency: { hero: 0.6, guard: 0.85, captain: 0.82, trainer: 0.7 },
+    coins: 70, mood: 48, ageLimit: 50, hero: { classId: 'bulwark', level: 18 }, assignment: 'guard',
+    wish: 'wants a hero strong enough to take over the gate so he can rest',
+    secret: 'stopped climbing after a floor he will not talk about',
+  },
+  {
+    id: 'wynn', name: 'Wynn Corley', gender: 'f', years: 24, job: 'guard', workplace: 'palisade', role: 'townsfolk',
+    personality: P(0.6, 0.7, 0.25, 0.45, 0.4, 0.65), proficiency: { guard: 0.62, trainer: 0.4, stablehand: 0.6 },
+    coins: 10, mood: 55, ageLimit: 0,
+    wish: 'wants Garrow to teach her properly, not just shout at her',
+    secret: 'came to Larkspan Ford running from a debt in another town',
+  },
+  {
+    id: 'pip', name: 'Pip Ferrant', gender: 'm', years: 9, job: null, workplace: null, role: 'townsfolk',
+    personality: P(0.65, 0.5, 0.25, 0.7, 0.3, 0.6), proficiency: { weirKeeper: 0.4, flaxFarmer: 0.4 }, parents: ['cobb', 'nell'],
+    coins: 0, mood: 70, ageLimit: 0,
+    wish: 'wants to see inside the tower, just once',
+    secret: 'has a pet eel in a bucket behind the weirs',
   },
 ];
 
@@ -120,6 +145,11 @@ export const LARKSPAN_FEELINGS: Array<[string, string, number]> = [
   ['sefa', 'nell', 35], ['nell', 'sefa', 40],
   ['isel', 'brannoc', 35], ['brannoc', 'isel', 30],
   ['dace', 'sefa', 20], ['sefa', 'dace', 10],
+  ['garrow', 'brannoc', 45], ['brannoc', 'garrow', 50],
+  ['wynn', 'garrow', 30], ['garrow', 'wynn', 20],
+  ['dace', 'garrow', 50], ['hollis', 'wynn', 25],
+  ['pip', 'cobb', 75], ['pip', 'nell', 80], ['cobb', 'pip', 85], ['nell', 'pip', 90],
+  ['pip', 'dace', 40],
 ];
 
 export const LARKSPAN_BONDS: Array<[string, string, 'spouse' | 'courting']> = [
@@ -152,7 +182,8 @@ export function makeLarkspanPeople(rng: Rng): Person[] {
     proficiency: rollProficiency(rng, s.proficiency), coins: s.coins, mood: s.mood,
     hero: s.hero ? geared(s.hero.classId, s.name, s.hero.level, rng) : undefined,
     ageLimit: s.ageLimit, feelings: {}, bonds: {}, outOfWorkDays: s.job || s.role !== 'townsfolk' ? 0 : 3,
-    assignment: s.role === 'hero' ? 'climb' : 'rest', isPlayer: false, wish: s.wish, secret: s.secret, lastTalkDay: -1,
+    assignment: s.assignment ?? (s.role === 'hero' ? 'climb' : 'rest'), ...(s.assignment ? { assignmentSet: true } : {}),
+    ...(s.parents ? { parents: s.parents } : {}), isPlayer: false, wish: s.wish, secret: s.secret, lastTalkDay: -1,
   }));
   const byId = new Map(people.map((p) => [p.id, p]));
   for (const [a, b, v] of LARKSPAN_FEELINGS) byId.get(a)!.feelings[b] = v;

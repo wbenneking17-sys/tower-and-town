@@ -20,11 +20,13 @@ describe('new heroes', () => {
     let third = 0;
     for (let s = 1; s <= 60; s++) {
       const w = make(s * 31);
+      w.person('garrow').gone = 'left';
       for (const p of w.heroes()) if (!p.isPlayer) w.setAssignment(p.id, 'rest');
       for (let d = 0; d < 30; d++) { w.town.reserve = 5000; w.endDay(); w.town.reserve = Math.min(w.town.reserve, 4000); }
       if (w.town.level === 1 && w.heroes().length >= 3) third++;
     }
-    expect(third).toBeLessThanOrEqual(6);
+    // About 8% of towns in a 30-day season (sims over 300 towns); allow for noise over 60.
+    expect(third).toBeLessThanOrEqual(9);
   });
 
   it('a town short of heroes gets one within weeks, sometimes a townsperson who wakes up', () => {
