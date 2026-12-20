@@ -1,5 +1,35 @@
 import { Rng } from './rng';
 import type { Item, ItemEffect, Rarity, Slot, Stats } from './types';
+import { RARITIES } from './types';
+
+/** Stat strength by rarity. */
+export const RARITY_POWER: Record<Rarity, number> = { common: 1, uncommon: 1.12, rare: 1.25, epic: 1.4, legendary: 1.6 };
+/** Fountain Value by rarity. */
+export const RARITY_VALUE: Record<Rarity, number> = { common: 1, uncommon: 1.15, rare: 1.3, epic: 1.6, legendary: 2.2 };
+export const RARITY_LABEL: Record<Rarity, string> = { common: 'Common', uncommon: 'Uncommon', rare: 'Rare', epic: 'Epic', legendary: 'Legendary' };
+
+/** Older saves called common gear "normal". */
+export function rarityOf(item: { rarity?: string }): Rarity {
+  return (RARITIES as readonly string[]).includes(item.rarity ?? '') ? (item.rarity as Rarity) : 'common';
+}
+
+/** Drop odds by floor: 70/20/8/1.8/0.2 at the bottom, tilting upward every 10 floors. */
+export function rarityWeights(floor: number): Record<Rarity, number> {
+  const t = Math.min(5, Math.floor(floor / 10));
+  return { common: 70 - 2 * t, uncommon: 20 + t, rare: 8 + 0.7 * t, epic: 1.8 + 0.25 * t, legendary: 0.2 + 0.05 * t };
+}
+
+/** Rolls a rarity. `better` is the chance to step one tier up (chests, elites, vaults); `min` is a floor on the result. */
+export function rollRarity(floor: number, rng: Rng, opts: { better?: number; min?: Rarity } = {}): Rarity {
+  const w = rarityWeights(floor);
+  const total = RARITIES.reduce((n, k) => n + w[k], 0);
+  let x = rng.next() * total;
+  let i = 0;
+  for (; i < RARITIES.length - 1; i++) { x -= w[RARITIES[i]]; if (x <= 0) break; }
+  if (opts.better && i < RARITIES.length - 1 && rng.chance(opts.better)) i++;
+  if (opts.min) i = Math.max(i, RARITIES.indexOf(opts.min));
+  return RARITIES[i];
+}
 
 /** Gear power grows steadily per floor, then about 10% per floor after floor 50. */
 export function floorScale(floor: number): number {
@@ -9,7 +39,7 @@ export function floorScale(floor: number): number {
 /** Item Value: about 5 x origin floor, minimum 8, rare x1.3. */
 export function itemValue(floor: number, rarity: Rarity, rng?: Rng): number {
   let v = Math.max(8, 5 * floorScale(floor));
-  if (rarity === 'rare') v *= 1.3;
+  v *= RARITY_VALUE[rarity] ?? 1;
   if (rng) v = rng.vary(v, 0.1);
   return Math.max(1, Math.round(v));
 }
@@ -30,6 +60,10 @@ interface Base {
   noun: string;
   weaponKind?: Item['weaponKind'];
 }
+
+const EPIC_PREFIXES = ['Storm-touched', 'Starbound', 'Oathsworn', 'Hallowed', 'Duskforged', 'Moonlit'];
+const LEGEND_A = ['Thorn', 'Ash', 'Sky', 'Hollow', 'Bright', 'Grave', 'Lark', 'Ember', 'Frost', 'Wyrd', 'Dawn', 'Stone'];
+const LEGEND_B = ['wake', 'fall', 'song', 'mourn', 'ward', 'heart', 'spire', 'call', 'brand', 'root', 'veil', 'reach'];
 
 const BASES: Base[] = [
   { slot: 'mainHand', noun: 'Blade', weaponKind: 'blade' },
@@ -54,22 +88,36 @@ export function newItemId(rng: Rng): string {
   return `it-${rng.int(0, 0x7fffffff).toString(36)}${rng.int(0, 0x7fffffff).toString(36)}`;
 }
 
-function rollEffect(f: number, rng: Rng): ItemEffect {
-  const roll = rng.int(0, 2);
-  if (roll === 0) {
-    return { kind: 'elementalDamage', element: rng.pick(['fire', 'lightning', 'frost'] as const), amount: Math.max(1, Math.round(2 + f * 0.4)) };
+/** Rolls one special effect. Higher tiers open stronger kinds; `strong` boosts the amount. */
+function rollEffect(f: number, rng: Rng, rarity: Rarity, strong: boolean, taken: Set<string>): ItemEffect | null {
+  const tier = RARITIES.indexOf(rarity);
+  const k = strong ? 1.5 : 1;
+  const kinds = ['elementalDamage', 'healOnKill', 'manaOnFloorEntrance'];
+  if (tier >= 1) kinds.push('lifesteal', 'thorns', 'critDamage');
+  if (tier >= 2) kinds.push('extraMove', 'cooldownCut');
+  const open = kinds.filter((x) => !taken.has(x));
+  if (!open.length) return null;
+  const kind = rng.pick(open);
+  taken.add(kind);
+  switch (kind) {
+    case 'elementalDamage': return { kind, element: rng.pick(['fire', 'lightning', 'frost'] as const), amount: Math.max(1, Math.round((2 + f * 0.4) * k)) };
+    case 'healOnKill': return { kind, chance: rng.pick([0.1, 0.25]) * (strong ? 1.4 : 1), amount: Math.max(1, Math.round((1 + f / 10) * k)) };
+    case 'manaOnFloorEntrance': return { kind, amount: Math.max(2, Math.round((3 + f / 8) * k)) };
+    case 'lifesteal': return { kind, pct: strong ? 0.08 : 0.05 };
+    case 'thorns': return { kind, pct: strong ? 0.25 : 0.15 };
+    case 'critDamage': return { kind, pct: strong ? 0.5 : 0.3 };
+    case 'extraMove': return { kind, amount: 1 };
+    default: return { kind: 'cooldownCut', amount: 1 };
   }
-  if (roll === 1) return { kind: 'healOnKill', chance: rng.pick([0.1, 0.25]), amount: Math.max(1, Math.round(1 + f / 10)) };
-  return { kind: 'manaOnFloorEntrance', amount: Math.max(2, Math.round(3 + f / 8)) };
 }
 
 /** Rolls an original, procedurally named item from a given floor. */
-export function generateItem(floor: number, rng: Rng, opts: { rarity?: Rarity; slot?: Slot } = {}): Item {
-  const rarity: Rarity = opts.rarity ?? (rng.chance(0.12) ? 'rare' : 'normal');
+export function generateItem(floor: number, rng: Rng, opts: { rarity?: Rarity; slot?: Slot; better?: number; min?: Rarity } = {}): Item {
+  const rarity: Rarity = opts.rarity ?? rollRarity(floor, rng, { better: opts.better, min: opts.min });
   const candidates = opts.slot ? BASES.filter((b) => b.slot === opts.slot) : BASES;
   const base = rng.pick(candidates);
   const f = floorScale(floor);
-  const boost = rarity === 'rare' ? 1.25 : 1;
+  const boost = RARITY_POWER[rarity];
   const r = (v: number) => Math.max(1, Math.round(rng.vary(v * boost, 0.15)));
   const stats: Partial<Stats> = {};
 
@@ -97,11 +145,21 @@ export function generateItem(floor: number, rng: Rng, opts: { rarity?: Rarity; s
   }
 
   const effects: ItemEffect[] = [];
-  if (rarity === 'rare' || rng.chance(0.15)) effects.push(rollEffect(f, rng));
+  const taken = new Set<string>();
+  const add = (strong: boolean) => { const e = rollEffect(f, rng, rarity, strong, taken); if (e) effects.push(e); };
+  if (rarity === 'common') { if (rng.chance(0.15)) add(false); }
+  else if (rarity === 'uncommon') add(false);
+  else if (rarity === 'rare') add(true);
+  else { add(true); add(true); }
+  if (rarity === 'legendary') effects.push(rng.chance(0.5) ? { kind: 'firstHitStun' } : { kind: 'lastStand' });
 
-  const name = rarity === 'rare'
-    ? `${base.noun} ${rng.pick(RARE_SUFFIXES)}`
-    : `${rng.pick(PREFIXES)} ${base.noun}`;
+  const name = rarity === 'legendary'
+    ? `${rng.pick(LEGEND_A)}${rng.pick(LEGEND_B)}, the ${base.noun}`
+    : rarity === 'epic'
+      ? `${rng.pick(EPIC_PREFIXES)} ${base.noun} ${rng.pick(RARE_SUFFIXES)}`
+      : rarity === 'rare'
+        ? `${base.noun} ${rng.pick(RARE_SUFFIXES)}`
+        : `${rng.pick(PREFIXES)} ${base.noun}`;
 
   return {
     id: newItemId(rng),
@@ -124,6 +182,20 @@ export function describeEffect(e: ItemEffect): string {
       return `${Math.round(e.chance * 100)}% chance to heal ${e.amount} HP on kill`;
     case 'manaOnFloorEntrance':
       return `+${e.amount} Mana on floor entrance`;
+    case 'lifesteal':
+      return `Heal ${Math.round(e.pct * 100)}% of the damage you deal`;
+    case 'thorns':
+      return `Melee attackers take ${Math.round(e.pct * 100)}% of their hit back`;
+    case 'extraMove':
+      return `+${e.amount} Move`;
+    case 'critDamage':
+      return `Critical hits deal ${Math.round(e.pct * 100)}% more`;
+    case 'cooldownCut':
+      return `Ability cooldowns ${e.amount} turn shorter`;
+    case 'firstHitStun':
+      return 'Legendary: your first hit on each floor stuns';
+    case 'lastStand':
+      return 'Legendary: once per floor, a killing blow leaves you at 1 HP';
   }
 }
 

@@ -117,3 +117,22 @@ select { background: #111318; color: var(--text); border: 1px solid var(--line);
 .chip.done { background: #2a2c33; color: var(--muted); }
 .party-row .row { gap: 4px; }
 .party-row.spent { opacity: 0.6; }
+/* Gear rarities: grey, green, blue, purple, orange. */
+.r-common { color: #cfcfcf; }
+.r-uncommon { color: #6fd08a; }
+.r-rare { color: #6fa8ff; }
+.r-epic { color: #c08cff; }
+.r-legendary { color: #ffa040; }
+#tooltip .t-name.r-common { color: #e0e0e0; }
+#tooltip .t-name.r-uncommon { color: #6fd08a; }
+#tooltip .t-name.r-rare { color: #6fa8ff; }
+#tooltip .t-name.r-epic { color: #c08cff; }
+#tooltip .t-name.r-legendary { color: #ffa040; }
+.slot.b-uncommon { border-color: #6fd08a; }
+.slot.b-rare { border-color: #6fa8ff; }
+.slot.b-epic { border-color: #c08cff; }
+.slot.b-legendary { border-color: #ffa040; box-shadow: 0 0 6px rgba(255, 160, 64, 0.35); }
+.slot.b-uncommon .name { color: #6fd08a; }
+.slot.b-rare .name { color: #6fa8ff; }
+.slot.b-epic .name { color: #c08cff; }
+.slot.b-legendary .name { color: #ffa040; }

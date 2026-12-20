@@ -3,7 +3,7 @@ import { Battle, newTrip } from '../core/battle';
 import type { EnemyType } from '../core/battle';
 import type { HeroOptions, Trip } from '../core/battle';
 import { CLASSES, MAX_POTIONS, bagLimit, canEquip, discard, equip, heroLevel, newHero, totalStats } from '../core/hero';
-import { generateItem } from '../core/items';
+import { generateItem, rarityOf } from '../core/items';
 import type { Hero, HeroClassId } from '../core/hero';
 import { Rng } from '../core/rng';
 import type { Item, Stats } from '../core/types';
@@ -634,7 +634,7 @@ export class World {
     if (!this.hasBuilding('market') || this.workerSkill('market', 'stallkeeper') === null) return;
     const top = Math.max(1, this.town.level);
     const n = 3 + Math.round((this.workerSkill('market', 'stallkeeper') ?? 0) * 2);
-    for (let i = 0; i < n; i++) this.marketStock.push(generateItem(this.rng.int(1, top), this.rng));
+    for (let i = 0; i < n; i++) this.marketStock.push(generateItem(this.rng.int(1, top), this.rng, { rarity: this.rng.chance(0.25) ? 'uncommon' : 'common' }));
     if (this.hasBuilding('rettingPond') || this.hasBuilding('linenWeavery') || this.hasBuilding('linenHall')) {
       const pieces = this.hasBuilding('linenHall') ? 3 : this.hasBuilding('linenWeavery') ? 2 : 1;
       for (let i = 0; i < pieces; i++) this.marketStock.push(paddedLinen(top, this.rng));
@@ -1439,7 +1439,7 @@ export class World {
     this.restockMarket();
     this.trader = null;
     if (this.workerSkill('ferryLanding', 'ferryman') !== null && this.rng.chance(0.3)) {
-      this.trader = generateItem(Math.max(1, this.town.level) + this.rng.int(1, 2), this.rng, { rarity: 'rare' });
+      this.trader = generateItem(Math.max(1, this.town.level) + this.rng.int(1, 2), this.rng, { rarity: this.rng.chance(0.1) ? 'epic' : 'rare' });
       this.notices.push(`A travelling trader came over on the ferry with a ${this.trader.name}.`);
     }
     this.ateToday = null;
@@ -1778,6 +1778,10 @@ export class World {
       if (seen.has(p.id)) p.id = `${p.id}-old-${w.rng.int(0, 99999)}`;
       seen.add(p.id);
     }
+    // Older saves called common gear "normal".
+    const fix = (it: Item | null | undefined) => { if (it) it.rarity = rarityOf(it); };
+    for (const p of w.people) if (p.hero) { p.hero.inventory.forEach(fix); for (const sl of SLOTS) fix(p.hero.equipment[sl]); }
+    w.chest.forEach(fix); w.marketStock.forEach(fix); fix(w.trader);
     w.party = [w.playerId];
     return w;
   }
@@ -1793,7 +1797,7 @@ export { SLOTS };
 /** Padded linen armor from the town's flax: solid and cheap, never the best. */
 function paddedLinen(level: number, rng: Rng): Item {
   const slot = rng.pick(['chest', 'legs', 'hands', 'feet'] as const);
-  const base = generateItem(level, rng, { slot, rarity: 'normal' });
+  const base = generateItem(level, rng, { slot, rarity: 'common' });
   const names: Record<string, string> = { chest: 'Padded Linen Jerkin', legs: 'Padded Linen Leggings', hands: 'Padded Linen Mitts', feet: 'Padded Linen Wraps' };
   const stats: Partial<Stats> = { def: Math.max(1, Math.round((base.stats.def ?? 4) * 0.85)), hp: Math.max(1, Math.round((base.stats.hp ?? 6) * 0.85)) };
   return { ...base, name: names[slot], stats, effects: [], value: Math.max(2, Math.round(base.value * 0.6)) };

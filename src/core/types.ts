@@ -28,14 +28,29 @@ export const SLOT_LABELS: Record<Slot, string> = {
   hands: 'Hands',
 };
 
-export type Rarity = 'normal' | 'rare';
+export type Rarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary';
+export const RARITIES: readonly Rarity[] = ['common', 'uncommon', 'rare', 'epic', 'legendary'];
 
 export type Element = 'fire' | 'lightning' | 'frost';
 
 export type ItemEffect =
   | { kind: 'elementalDamage'; element: Element; amount: number }
   | { kind: 'healOnKill'; chance: number; amount: number }
-  | { kind: 'manaOnFloorEntrance'; amount: number };
+  | { kind: 'manaOnFloorEntrance'; amount: number }
+  /** Heal this share of the damage you deal. */
+  | { kind: 'lifesteal'; pct: number }
+  /** Enemies that hit you in melee take this share back. */
+  | { kind: 'thorns'; pct: number }
+  /** +1 Move. */
+  | { kind: 'extraMove'; amount: number }
+  /** Critical hits deal this much more (on top of double). */
+  | { kind: 'critDamage'; pct: number }
+  /** Ability cooldowns are this many turns shorter. */
+  | { kind: 'cooldownCut'; amount: number }
+  /** Legendary: your first hit on each floor stuns. */
+  | { kind: 'firstHitStun' }
+  /** Legendary: once per floor, a killing blow leaves you at 1 HP. */
+  | { kind: 'lastStand' };
 
 export interface Item {
   id: string;

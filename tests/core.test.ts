@@ -16,19 +16,19 @@ describe('rng', () => {
 
 describe('item value', () => {
   it('follows about 5 x floor, minimum 8', () => {
-    expect(itemValue(1, 'normal')).toBe(8);
-    expect(itemValue(20, 'normal')).toBe(100);
+    expect(itemValue(1, 'common')).toBe(8);
+    expect(itemValue(20, 'common')).toBe(100);
     expect(itemValue(40, 'rare')).toBe(260);
   });
   it('grows about 10% per floor after 50', () => {
-    expect(itemValue(51, 'normal') / itemValue(50, 'normal')).toBeCloseTo(1.1, 2);
+    expect(itemValue(51, 'common') / itemValue(50, 'common')).toBeCloseTo(1.1, 2);
   });
   it('generated items stay near the formula and record their floor', () => {
     const rng = new Rng(7);
     for (let f = 1; f <= 60; f += 7) {
-      const item = generateItem(f, rng, { rarity: 'normal' });
+      const item = generateItem(f, rng, { rarity: 'common' });
       expect(item.floor).toBe(f);
-      const expected = itemValue(f, 'normal');
+      const expected = itemValue(f, 'common');
       expect(item.value).toBeGreaterThanOrEqual(Math.floor(expected * 0.89));
       expect(item.value).toBeLessThanOrEqual(Math.ceil(expected * 1.11));
     }

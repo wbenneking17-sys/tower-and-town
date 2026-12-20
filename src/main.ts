@@ -1,7 +1,7 @@
 import Phaser from 'phaser';
 import type { AbilityDef, Hero } from './core/hero';
 import { CLASSES, MAX_POTIONS, bagLimit, canEquip, equip, heroLevel, totalStats, unequip, discard } from './core/hero';
-import { describeEffect } from './core/items';
+import { RARITY_LABEL, describeEffect, rarityOf } from './core/items';
 import { Battle } from './core/battle';
 import { bandOf, difficultyFeel, enemyStats, mitigate } from './core/battle';
 import { smartTurn } from './core/autoplay';
@@ -166,6 +166,15 @@ function fmtStat(k: string, v: number): string {
   return `${v >= 0 ? '+' : ''}${Math.round(v)}`;
 }
 
+/** Text colour class for an item's rarity. */
+function rc(item: Item | undefined): string {
+  return item ? `r-${rarityOf(item)}` : '';
+}
+/** Slot border class for an item's rarity. */
+function rb(item: Item | undefined): string {
+  return item ? ` b-${rarityOf(item)}` : '';
+}
+
 function itemLines(item: Item): string[] {
   const lines = Object.entries(item.stats).filter(([, v]) => v).map(([k, v]) => `${STAT_LABELS[k]} ${fmtStat(k, v!)}`);
   for (const e of item.effects) lines.push(describeEffect(e));
@@ -174,8 +183,8 @@ function itemLines(item: Item): string[] {
 
 function showTooltip(item: Item, ev: MouseEvent, hero: Hero | null, extra?: string): void {
   tooltip.replaceChildren(
-    el('div', { class: item.rarity === 'rare' ? 't-name t-rare' : 't-name' }, item.name),
-    el('div', { class: 'muted' }, `${SLOT_LABELS[item.slot]} | Value ${item.value} | Floor ${item.floor}${item.rarity === 'rare' ? ' | Rare' : ''}`),
+    el('div', { class: `t-name ${rc(item)}` }, item.name),
+    el('div', { class: 'muted' }, `${RARITY_LABEL[rarityOf(item)]} ${SLOT_LABELS[item.slot].toLowerCase()} | Value ${item.value} | Floor ${item.floor}`),
     ...itemLines(item).map((l) => el('div', {}, l)),
   );
   if (hero && !canEquip(hero, item)) tooltip.append(el('div', { class: 'muted' }, `Needs level ${item.floor}`));
@@ -584,7 +593,7 @@ function renderGear(): void {
     const item = hero.inventory[i];
     if (!item) { bag.append(el('div', { class: 'slot empty' }, '')); continue; }
     const locked = !canEquip(hero, item);
-    const node = el('div', { class: `slot${item.rarity === 'rare' ? ' rare' : ''}${locked ? ' locked' : ''}${selectedIds.has(item.id) ? ' sel' : ''}` },
+    const node = el('div', { class: `slot${rb(item)}${locked ? ' locked' : ''}${selectedIds.has(item.id) ? ' sel' : ''}` },
       el('div', { class: 'name' }, item.name),
       el('div', { class: 'muted' }, `F${item.floor} · V${item.value}`),
     );
@@ -632,7 +641,7 @@ function renderGear(): void {
   const equipList = el('div', { class: 'equip-list' },
     ...SLOTS.map((slot) => {
       const item = hero.equipment[slot];
-      const node = el('div', { class: `slot${item?.rarity === 'rare' ? ' rare' : ''}${item ? '' : ' empty'}` },
+      const node = el('div', { class: `slot${rb(item)}${item ? '' : ' empty'}` },
         el('span', { class: 'muted' }, SLOT_LABELS[slot]),
         el('span', { class: 'name' }, item ? item.name : '(empty)'),
       );
@@ -903,7 +912,7 @@ function serviceDone(text: string): void {
 }
 
 function itemRow(item: Item, hero: Hero, label: string, onClick: () => void, opts: { disabled?: boolean; title?: string } = {}): HTMLElement {
-  const name = withTooltip(el('span', { class: item.rarity === 'rare' ? 'rare-text small' : 'small' }, `${item.name} (${SLOT_LABELS[item.slot]}, F${item.floor})`), item, hero);
+  const name = withTooltip(el('span', { class: `small ${rc(item)}` }, `${item.name} (${SLOT_LABELS[item.slot]}, F${item.floor})`), item, hero);
   return el('div', { class: 'row spread' }, name, button(label, onClick, { cls: 'small', ...opts }));
 }
 
@@ -1117,7 +1126,7 @@ function battleBag(b: Battle): HTMLElement {
         const res = b.heroEquip(item.id);
         if (!res.ok) message = res.reason;
       });
-    }, { cls: `small${item.rarity === 'rare' ? ' rare-text' : ''}`, disabled: !ok || !st.usable });
+    }, { cls: `small ${rc(item)}`, disabled: !ok || !st.usable });
     withTooltip(btn, item, hero, ok ? (cur ? `Replaces ${cur.name}` : 'Fills an empty slot') : undefined);
     list.append(btn);
   }

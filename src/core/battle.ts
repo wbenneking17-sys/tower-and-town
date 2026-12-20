@@ -717,7 +717,10 @@ export class Battle {
       if (!target || dist(h, target) > a.range || this.isWall(target.x, target.y)) return false;
     }
     h.mp -= a.mana;
-    if (a.cooldown > 0) h.cooldowns[a.id] = a.cooldown + 1;
+    if (a.cooldown > 0) {
+      const cut = itemEffects(this.hero).reduce((n, e) => (e.kind === 'cooldownCut' ? n + e.amount : n), 0);
+      h.cooldowns[a.id] = Math.max(1, a.cooldown + 1 - cut);
+    }
     if (a.oncePerFloor) h.usedThisFloor.push(a.id);
     h.acted = true;
 
@@ -872,16 +875,34 @@ export class Battle {
       return false;
     }
     const crit = this.rng.chance(att.stats.crit);
-    let amount = mitigate(raw * (crit ? 2 : 1), target.stats.def);
+    const attFx = att.kind === 'hero' ? itemEffects(this.heroOf(att)) : [];
+    const critMult = 2 + attFx.reduce((n, e) => (e.kind === 'critDamage' ? n + e.pct : n), 0);
+    let amount = mitigate(raw * (crit ? critMult : 1), target.stats.def);
     if (att.kind === 'hero') {
       for (const e of itemEffects(this.heroOf(att))) if (e.kind === 'elementalDamage') amount += e.amount;
     }
     if (target.statuses.brace) amount = Math.max(1, Math.round(amount * 0.5));
     target.hp = Math.max(0, target.hp - amount);
+    // Legendary: once per floor, a killing blow leaves the hero standing at 1 HP.
+    if (target.kind === 'hero' && target.hp === 0 && !target.usedThisFloor.includes('lastStand') && itemEffects(this.heroOf(target)).some((e) => e.kind === 'lastStand')) {
+      target.hp = 1;
+      target.usedThisFloor.push('lastStand');
+      this.push({ kind: 'info', unitId: target.id, text: `${target.name} refuses to fall! (Legendary: last stand)` });
+    }
     this.push({
       kind: 'attack', unitId: att.id, targetId: target.id, amount,
       text: `${att.name} ${opts.label} ${target.name} for ${amount}${crit ? ' (critical!)' : ''}.`,
     });
+    if (att.kind === 'hero' && att.hp > 0) {
+      const ls = attFx.reduce((n, e) => (e.kind === 'lifesteal' ? n + e.pct : n), 0);
+      const heal = Math.min(att.maxHp - att.hp, Math.round(amount * ls));
+      if (heal > 0) { att.hp += heal; this.push({ kind: 'heal', unitId: att.id, amount: heal, text: `${att.name}'s gear drinks ${heal} HP.` }); }
+      if (target.hp > 0 && !att.usedThisFloor.includes('firstHitStun') && attFx.some((e) => e.kind === 'firstHitStun')) {
+        att.usedThisFloor.push('firstHitStun');
+        target.statuses.stun = Math.max(target.statuses.stun, 1);
+        this.push({ kind: 'info', targetId: target.id, text: `${target.name} is stunned! (Legendary: first hit)` });
+      }
+    }
     if (att.elite === 'vampiric' && att.hp > 0) {
       const heal = Math.min(att.maxHp - att.hp, Math.round(amount * 0.5));
       if (heal > 0) { att.hp += heal; this.push({ kind: 'heal', unitId: att.id, amount: heal, text: `${att.name} drinks ${heal} HP from the wound.` }); }
@@ -891,6 +912,16 @@ export class Battle {
       if (att.enemyType === 'ashwraith') { const d = Math.max(2, Math.round(target.maxMp * 0.15)); target.mp = Math.max(0, target.mp - d); this.push({ kind: 'info', unitId: target.id, text: `The Ash Wraith's touch drains ${d} MP from ${target.name}.` }); }
     }
     if (target.hp === 0) this.onDeath(target, att);
+    // Thorns gear: melee attackers take some of their hit back.
+    if (target.kind === 'hero' && att.kind === 'enemy' && att.hp > 0 && dist(att, target) <= 1) {
+      const th = itemEffects(this.heroOf(target)).reduce((n, e) => (e.kind === 'thorns' ? n + e.pct : n), 0);
+      if (th > 0) {
+        const back = Math.max(1, Math.round(amount * th));
+        att.hp = Math.max(0, att.hp - back);
+        this.push({ kind: 'attack', unitId: target.id, targetId: att.id, amount: back, text: `${att.name} is cut by ${target.name}'s thorns for ${back}.` });
+        if (att.hp === 0) this.onDeath(att, target);
+      }
+    }
     // Thorns: hitting a thornback up close hurts.
     if (target.enemyType === 'thornback' && att.kind === 'hero' && dist(att, target) <= 1 && att.hp > 0) {
       const back = Math.max(1, Math.round(amount * 0.25));
@@ -954,7 +985,7 @@ export class Battle {
     if (this.guard) return;
     if (dead.summoned) return;
     const finder = killer.kind === 'hero' ? this.heroOf(killer) : this.hero;
-    if (dead.elite) this.giveLoot(finder, [generateItem(this.floor, this.rng, this.rng.chance(0.3) ? { rarity: 'rare' } : {})], 0);
+    if (dead.elite) this.giveLoot(finder, [generateItem(this.floor, this.rng, { better: 0.4 })], 0);
     else if (this.rng.chance(0.35)) this.giveLoot(finder, [generateItem(this.floor, this.rng)], 0);
     const coins = this.rng.int(0, 2 + this.floor);
     if (coins > 0) finder.coins += coins;
@@ -994,7 +1025,8 @@ export class Battle {
     for (const item of items) {
       if (addToInventory(hero, item)) {
         this.trip.itemIds.add(item.id);
-        this.push({ kind: 'loot', text: `${this.party.length > 1 ? `${hero.name} finds` : 'Loot:'} ${item.name} (Value ${item.value}).` });
+        const tier = item.rarity && item.rarity !== 'common' ? `${item.rarity[0].toUpperCase()}${item.rarity.slice(1)}, ` : '';
+        this.push({ kind: 'loot', text: `${this.party.length > 1 ? `${hero.name} finds` : 'Loot:'} ${item.name} (${tier}Value ${item.value}).` });
       } else {
         this.push({ kind: 'loot', text: `${hero.name}'s bag is full. ${item.name} is left behind.` });
       }
@@ -1008,8 +1040,8 @@ export class Battle {
     if (this.chest && !this.chest.opened && dist(h, this.chest) <= 1) {
       this.chest.opened = true;
       this.push({ kind: 'info', text: `${h.name} opens the Floor ${this.floor} Boss Chest.` });
-      const items = [generateItem(this.floor, this.rng), generateItem(this.floor, this.rng)];
-      if (this.rng.chance(0.5)) items.push(generateItem(this.floor, this.rng, { rarity: 'rare' }));
+      const items = [generateItem(this.floor, this.rng, { better: 0.4 }), generateItem(this.floor, this.rng, { better: 0.4 })];
+      if (this.rng.chance(0.5)) items.push(generateItem(this.floor, this.rng, { min: 'rare', better: 0.2 }));
       this.giveLoot(hero, items, this.rng.int(5, 10) + this.floor * 3);
     }
     // The vault opens once its guardian is down.
@@ -1020,8 +1052,8 @@ export class Battle {
       else {
         v.opened = true;
         this.push({ kind: 'info', text: `${h.name} opens the vault.` });
-        const items = [generateItem(this.floor, this.rng), generateItem(this.floor, this.rng)];
-        if (this.rng.chance(0.75)) items.push(generateItem(this.floor, this.rng, { rarity: 'rare' }));
+        const items = [generateItem(this.floor, this.rng, { better: 0.4 }), generateItem(this.floor, this.rng, { better: 0.4 })];
+        if (this.rng.chance(0.75)) items.push(generateItem(this.floor, this.rng, { min: 'rare', better: 0.3 }));
         this.giveLoot(hero, items, this.rng.int(5, 10) + this.floor * 2);
       }
     }

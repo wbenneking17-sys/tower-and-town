@@ -117,6 +117,7 @@ export function totalStats(hero: Hero): Stats {
     for (const [k, v] of Object.entries(item.stats)) {
       s[k as keyof Stats] += v ?? 0;
     }
+    for (const e of item.effects ?? []) if (e.kind === 'extraMove') s.move += 0.1 * e.amount;
   }
   s.hit = Math.min(0.99, s.hit);
   return s;
@@ -176,12 +177,12 @@ export function discard(hero: Hero, itemId: string): InvResult {
 
 export function starterGear(classId: HeroClassId): Item[] {
   const weapon: Item = classId === 'bulwark'
-    ? { id: 'starter-weapon', name: 'Worn Blade', slot: 'mainHand', weaponKind: 'blade', floor: 1, value: 8, rarity: 'normal', stats: { dmg: 6, crit: 0.02 }, effects: [] }
-    : { id: 'starter-weapon', name: 'Twig Wand', slot: 'mainHand', weaponKind: 'wand', floor: 1, value: 8, rarity: 'normal', stats: { dmg: 5, magic: 4 }, effects: [] };
-  const chest: Item = { id: 'starter-chest', name: 'Patched Tunic', slot: 'chest', floor: 1, value: 8, rarity: 'normal', stats: { def: 5, hp: 8 }, effects: [] };
+    ? { id: 'starter-weapon', name: 'Worn Blade', slot: 'mainHand', weaponKind: 'blade', floor: 1, value: 8, rarity: 'common', stats: { dmg: 6, crit: 0.02 }, effects: [] }
+    : { id: 'starter-weapon', name: 'Twig Wand', slot: 'mainHand', weaponKind: 'wand', floor: 1, value: 8, rarity: 'common', stats: { dmg: 5, magic: 4 }, effects: [] };
+  const chest: Item = { id: 'starter-chest', name: 'Patched Tunic', slot: 'chest', floor: 1, value: 8, rarity: 'common', stats: { def: 5, hp: 8 }, effects: [] };
   const extra: Item = classId === 'bulwark'
-    ? { id: 'starter-off', name: 'Plank Buckler', slot: 'offHand', weaponKind: 'shield', floor: 1, value: 8, rarity: 'normal', stats: { def: 6, hp: 10 }, effects: [] }
-    : { id: 'starter-off', name: 'Cloudy Lens', slot: 'offHand', weaponKind: 'focus', floor: 1, value: 8, rarity: 'normal', stats: { mp: 10, magic: 4 }, effects: [] };
+    ? { id: 'starter-off', name: 'Plank Buckler', slot: 'offHand', weaponKind: 'shield', floor: 1, value: 8, rarity: 'common', stats: { def: 6, hp: 10 }, effects: [] }
+    : { id: 'starter-off', name: 'Cloudy Lens', slot: 'offHand', weaponKind: 'focus', floor: 1, value: 8, rarity: 'common', stats: { mp: 10, magic: 4 }, effects: [] };
   return [weapon, chest, extra];
 }
 
