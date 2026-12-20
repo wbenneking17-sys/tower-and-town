@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
 import type { Battle, BattleEvent } from '../core/battle';
-import { HEIGHT, WIDTH, dist } from '../core/battle';
+import { HEIGHT, WIDTH, bandOf, dist } from '../core/battle';
 
 export const TILE = 56;
 export const VIEW_W = WIDTH * TILE;
@@ -34,6 +34,16 @@ const ENEMY_STYLE: Record<string, { color: number; letter: string }> = {
   lanternmoth: { color: 0xf0d878, letter: 'L' },
   burrower: { color: 0x8a6a48, letter: 'U' },
   tusker: { color: 0x7a5a3a, letter: 'T' },
+  broodmother: { color: 0x8fae5a, letter: 'M' },
+  grub: { color: 0xc8d890, letter: 'g' },
+  ramhorn: { color: 0x7aa0d8, letter: 'R' },
+  mason: { color: 0xc8784a, letter: 'K' },
+  thornback: { color: 0x5a8a4a, letter: 'H' },
+  sporecap: { color: 0xc89ad8, letter: 'P' },
+  glasswing: { color: 0xa8e0f0, letter: 'V' },
+  prismeye: { color: 0xe8f0ff, letter: 'E' },
+  cinderhound: { color: 0xe0703a, letter: 'C' },
+  ashwraith: { color: 0x8a8a96, letter: 'A' },
 };
 
 /** Draws the current floor from game state. All rules live in core; this only renders and forwards clicks. */
@@ -205,17 +215,19 @@ export class BattleScene extends Phaser.Scene {
     const reach = b.phase === 'player' && !b.heroMoved && !sel && !this.display ? b.reachable() : new Map<string, number>();
     const telegraph = new Set((this.display && !this.banner?.text.startsWith('The bell') ? [] : b.telegraph).map((p) => `${p.x},${p.y}`));
 
-    // tiles
+    // tiles, in the colors of the tower's band
+    const band = bandOf(b.guard ? 1 : b.floor);
     for (let y = 0; y < HEIGHT; y++) {
       for (let x = 0; x < WIDTH; x++) {
         const px = x * TILE;
         const py = y * TILE;
         if (b.isWall(x, y)) {
-          g.fillStyle(0x2c2f38, 1).fillRect(px, py, TILE, TILE);
-          g.fillStyle(0x3a3e4a, 1).fillRect(px + 4, py + 4, TILE - 8, TILE - 14);
+          const raised = b.tempWalls.has(`${x},${y}`);
+          g.fillStyle(raised ? 0x5a4a3a : band.wall[0], 1).fillRect(px, py, TILE, TILE);
+          g.fillStyle(raised ? 0x7a6650 : band.wall[1], 1).fillRect(px + 4, py + 4, TILE - 8, TILE - 14);
           continue;
         }
-        g.fillStyle((x + y) % 2 === 0 ? 0x1f232b : 0x22262f, 1).fillRect(px, py, TILE, TILE);
+        g.fillStyle(band.tile[(x + y) % 2], 1).fillRect(px, py, TILE, TILE);
         if (reach.has(`${x},${y}`)) g.fillStyle(0x4f86d0, 0.22).fillRect(px + 1, py + 1, TILE - 2, TILE - 2);
         if (sel && sel.target !== 'self' && dist(hero, { x, y }) <= sel.range) {
           g.fillStyle(0xe2b45a, 0.13).fillRect(px + 1, py + 1, TILE - 2, TILE - 2);
@@ -225,6 +237,25 @@ export class BattleScene extends Phaser.Scene {
           g.lineStyle(2, 0xff7b5c, 0.9).strokeRect(px + 3, py + 3, TILE - 6, TILE - 6);
         }
       }
+    }
+    // traps: faint to everyone, clear once a lumen has been near
+    for (const t of b.traps) {
+      if (!b.canSee(t)) continue;
+      const cx = t.x * TILE + TILE / 2, cy = t.y * TILE + TILE / 2;
+      const col = t.kind === 'spike' ? 0xd0574f : t.kind === 'snare' ? 0xc8a050 : 0x8a6ad8;
+      g.lineStyle(2, col, t.revealed ? 0.9 : 0.22).strokeRect(cx - 12, cy - 12, 24, 24);
+      if (t.revealed) this.label(cx, cy, t.kind === 'spike' ? '^' : t.kind === 'snare' ? '@' : '*', '#e8e2d0', 14);
+    }
+    if (b.shrine) {
+      const cx = b.shrine.x * TILE + TILE / 2, cy = b.shrine.y * TILE + TILE / 2;
+      g.fillStyle(b.shrine.used ? 0x4a4a5a : 0xb08ae8, b.shrine.used ? 0.5 : 0.9).fillTriangle(cx, cy - 18, cx - 14, cy + 12, cx + 14, cy + 12);
+      this.label(cx, cy + 22, 'shrine', '#cfc0f0', 10);
+    }
+    if (b.vault) {
+      const vx = b.vault.x * TILE, vy = b.vault.y * TILE;
+      g.fillStyle(b.vault.opened ? 0x4a4a52 : 0x9aa8c8, 1).fillRect(vx + 10, vy + 16, TILE - 20, TILE - 26);
+      g.lineStyle(2, 0x2a3040, 1).strokeRect(vx + 10, vy + 16, TILE - 20, TILE - 26);
+      this.label(vx + TILE / 2, vy + TILE - 6, 'vault', '#cfd6e4', 10);
     }
     // start orb (leave early, losing today's finds) and boss orb (clears the floor)
     const orb = (p: { x: number; y: number }, color: number, text: string) => {
@@ -290,6 +321,7 @@ export class BattleScene extends Phaser.Scene {
           pip(cx + 21, !unit.acted, 0xff9b5a);
         }
       } else {
+        if (!b.canSee(u)) continue;
         const st = ENEMY_STYLE[u.enemyType ?? 'gloop'];
         if (unit.burrowed) {
           // Just a mound of broken floor until it surfaces.
@@ -301,6 +333,11 @@ export class BattleScene extends Phaser.Scene {
         g.fillStyle(st.color, u.awake ? 1 : 0.55).fillCircle(cx, cy, r);
         if (u.statuses.stun > 0) g.lineStyle(3, 0xffffff, 1).strokeCircle(cx, cy, r + 4);
         if (u.statuses.slow > 0) g.lineStyle(3, 0x9fd3ff, 1).strokeCircle(cx, cy, r + 4);
+        if (unit.elite) {
+          const ec = { armored: 0xc0c8d8, swift: 0x7ae0a0, vampiric: 0xd04a6a, volatile: 0xffa040 }[unit.elite];
+          g.lineStyle(3, ec, 1).strokeCircle(cx, cy, r + 2);
+          this.label(cx, cy + r + 8, unit.elite, '#f0e0c0', 9);
+        }
         this.label(cx, cy, st.letter, '#111', u.isBoss ? 22 : 16);
         if (!u.awake) this.label(cx + 16, cy - 20, 'z', '#9a9da8', 12);
       }
@@ -308,6 +345,11 @@ export class BattleScene extends Phaser.Scene {
       const w = TILE - 12;
       g.fillStyle(0x0e0f12, 1).fillRect(u.x * TILE + 6, u.y * TILE + 4, w, 5);
       g.fillStyle(u.kind === 'hero' ? 0x6fbf73 : 0xd0574f, 1).fillRect(u.x * TILE + 6, u.y * TILE + 4, w * (u.hp / u.maxHp), 5);
+    }
+
+    // A dark floor: only tiles near your heroes can be seen.
+    if (b.event === 'dark') {
+      for (let y = 0; y < HEIGHT; y++) for (let x = 0; x < WIDTH; x++) if (!b.canSee({ x, y })) g.fillStyle(0x05060a, 0.82).fillRect(x * TILE, y * TILE, TILE, TILE);
     }
 
     if (this.strikeLine) {

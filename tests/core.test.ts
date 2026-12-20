@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { rawFor, Battle, HEIGHT, LANDING_REST, WIDTH, generateLayout, hitChance, mitigate, newTrip } from '../src/core/battle';
+import { rawFor, BOSSES, Battle, bandOf, HEIGHT, LANDING_REST, WIDTH, generateLayout, hitChance, mitigate, newTrip } from '../src/core/battle';
 import { autoplayFloor, smartTurn } from '../src/core/autoplay';
 import { addToInventory, canEquip, equip, heroLevel, newHero, totalStats, unequip } from '../src/core/hero';
 import { generateItem, itemValue } from '../src/core/items';
@@ -100,7 +100,8 @@ describe('floor layouts', () => {
         }
       }
       for (const e of layout.enemies) expect(seen.has(`${e.x},${e.y}`)).toBe(true);
-      expect(layout.enemies.filter((e) => e.type === 'bellWarden')).toHaveLength(1);
+      expect(layout.enemies.filter((e) => BOSSES.includes(e.type))).toHaveLength(1);
+      expect(layout.enemies.find((e) => e.id === 'boss')!.type).toBe(bandOf((seed % 20) + 1).boss);
     }
   });
 });

@@ -2,8 +2,8 @@ import Phaser from 'phaser';
 import type { AbilityDef, Hero } from './core/hero';
 import { CLASSES, MAX_POTIONS, bagLimit, canEquip, equip, heroLevel, totalStats, unequip, discard } from './core/hero';
 import { describeEffect } from './core/items';
-import type { Battle } from './core/battle';
-import { difficultyFeel, enemyStats, mitigate } from './core/battle';
+import { Battle } from './core/battle';
+import { bandOf, difficultyFeel, enemyStats, mitigate } from './core/battle';
 import { smartTurn } from './core/autoplay';
 import type { Item } from './core/types';
 import { INVENTORY_SLOTS, SLOTS, SLOT_LABELS } from './core/types';
@@ -1226,7 +1226,8 @@ function renderBattle(): void {
 
   side.replaceChildren(
     el('div', {},
-      el('h2', {}, b.guard ? 'Night watch at the palisade' : `Floor ${b.floor}`),
+      el('h2', {}, b.guard ? 'Night watch at the palisade' : `Floor ${b.floor}${b.floor >= 5 ? `: ${bandOf(b.floor).name}` : ''}`),
+      !b.guard && b.event ? el('div', { class: 'notice' }, { shrine: 'A shrine glows here. Stand beside it to take a blessing for the rest of the climb.', swarm: 'Swarm: many foes, each weaker than usual.', dark: 'Dark floor: you see only 3 tiles around your heroes.', vault: 'A vault stands here. Beat its elite guardian, then stand beside it to open it.' }[b.event]) : '',
       b.guard
         ? el('div', { class: 'small' }, 'Beat every one of them to keep the town safe. The blue orb is the gate: fall back there and they get in.')
         : el('div', { class: b.difficulty > 1.1 ? 'warn' : 'small' }, `This floor feels ${difficultyFeel(b.difficulty)} (x${b.difficulty.toFixed(2)}).`),
@@ -1238,8 +1239,10 @@ function renderBattle(): void {
     selectedAbility ? el('div', { class: 'small', style: 'color:#e2b45a' }, `Choose a target for ${selectedAbility.name} (Esc to cancel).`) : '',
     h.hp > 0 && b.phase === 'player' ? abil : '',
     h.hp > 0 && b.phase === 'player' ? potionRow(b) : '',
+    b.shrineReady() ? el('div', { class: 'row' }, el('span', { class: 'small' }, 'The shrine offers:'), ...b.shrine!.options.map((o, i) => button(o.label, () => { b.takeBlessing(i); render(); }, { cls: 'small' }))) : '',
     battleBag(b),
     controls,
+    b.traps.length ? el('div', { class: 'tiny' }, 'Faint squares are traps (spikes, snares, mana-draining glyphs). A lumen within 2 tiles shows them clearly.') : '',
     b.guard ? '' : el('div', { class: 'tiny' }, 'Blue orb: the way out, losing today\'s finds. Gold orb: appears when the boss falls; step on it to clear the floor.'),
     log,
   );
@@ -1247,6 +1250,6 @@ function renderBattle(): void {
 }
 
 // Test hook for automated browser checks.
-(window as unknown as Record<string, unknown>).__tt = { world: () => world, render, smartTurn, finishTrip };
+(window as unknown as Record<string, unknown>).__tt = { world: () => world, render, smartTurn, finishTrip, Battle };
 
 render();

@@ -5,12 +5,58 @@ import { Rng } from './rng';
 import type { Item, Stats } from './types';
 import { SLOTS, ZERO_STATS } from './types';
 
-export type EnemyType = 'gloop' | 'needler' | 'brute' | 'bellWarden' | 'shardling' | 'shard' | 'lanternmoth' | 'burrower' | 'tusker';
+export type EnemyType =
+  | 'gloop' | 'needler' | 'brute' | 'bellWarden' | 'shardling' | 'shard' | 'lanternmoth' | 'burrower' | 'tusker'
+  | 'broodmother' | 'grub' | 'ramhorn' | 'mason'
+  | 'thornback' | 'sporecap' | 'glasswing' | 'prismeye' | 'cinderhound' | 'ashwraith';
+
+export const BOSSES: readonly EnemyType[] = ['bellWarden', 'broodmother', 'ramhorn', 'mason'];
+
+export type EliteTrait = 'armored' | 'swift' | 'vampiric' | 'volatile';
+export type TrapKind = 'spike' | 'snare' | 'glyph';
+export interface Trap { x: number; y: number; kind: TrapKind; revealed: boolean }
+export type FloorEvent = 'shrine' | 'swarm' | 'dark' | 'vault';
+export interface Blessing { label: string; bonus: Partial<Stats> }
+export interface Shrine { x: number; y: number; options: Blessing[]; used: boolean }
+export interface Vault { x: number; y: number; opened: boolean; guardId: string }
+
+/** The tower changes every five floors: its look, its regulars and its boss. Past floor 20 the bands come back stronger. */
+export interface Band { id: number; name: string; tile: [number, number]; wall: [number, number]; boss: EnemyType; adds: EnemyType[] }
+export const BANDS: Band[] = [
+  { id: 0, name: 'the Bell Halls', tile: [0x1f232b, 0x22262f], wall: [0x2c2f38, 0x3a3e4a], boss: 'bellWarden', adds: [] },
+  { id: 1, name: 'the Root Warrens', tile: [0x1e251d, 0x222920], wall: [0x2f3626, 0x434d31], boss: 'broodmother', adds: ['thornback', 'sporecap'] },
+  { id: 2, name: 'the Glass Galleries', tile: [0x1c2330, 0x1f2735], wall: [0x2a3446, 0x3d4d68], boss: 'ramhorn', adds: ['glasswing', 'prismeye'] },
+  { id: 3, name: 'the Ember Vaults', tile: [0x281e1c, 0x2c211f], wall: [0x3e2a24, 0x573a2f], boss: 'mason', adds: ['cinderhound', 'ashwraith'] },
+];
+export function bandOf(floor: number): Band {
+  if (floor < 5) return BANDS[0];
+  return BANDS[1 + (Math.floor((floor - 5) / 5) % 3)];
+}
+/** Bosses past floor 20 are elder versions: a bigger version of their signature move. */
+export function isElder(floor: number): boolean {
+  return floor >= 20;
+}
+export function poolFor(floor: number): EnemyType[] {
+  const b = bandOf(floor);
+  if (b.id === 1) return ['gloop', 'needler', 'brute', 'shardling', 'lanternmoth', 'burrower', 'thornback', 'thornback', 'sporecap', 'sporecap'];
+  if (b.id === 2) return ['needler', 'brute', 'shardling', 'lanternmoth', 'burrower', 'thornback', 'glasswing', 'glasswing', 'prismeye', 'prismeye'];
+  if (b.id === 3) return ['brute', 'shardling', 'lanternmoth', 'burrower', 'glasswing', 'sporecap', 'cinderhound', 'cinderhound', 'ashwraith', 'ashwraith'];
+  return floor >= 3 ? ['gloop', 'needler', 'brute'] : ['gloop', 'needler'];
+}
+
+/** Chance a regular enemy from floor 5 up is an elite. */
+export const ELITE_CHANCE = 1 / 8;
+/** Chance a floor from 5 up is a special floor. */
+export const EVENT_CHANCE = 1 / 6;
+export const ELITE_TRAITS: readonly EliteTrait[] = ['armored', 'swift', 'vampiric', 'volatile'];
+export const ELITE_NAMES: Record<EliteTrait, string> = { armored: 'Armored', swift: 'Swift', vampiric: 'Vampiric', volatile: 'Volatile' };
 
 export interface Statuses {
   stun: number;
   slow: number;
   brace: boolean;
+  /** Caught in a snare: loses its next Move. */
+  snare?: number;
 }
 
 export interface Unit {
@@ -42,6 +88,10 @@ export interface Unit {
   lastHitBy?: string;
   /** A burrower underground: can't be hit until it surfaces. */
   burrowed?: boolean;
+  /** An elite enemy's trait. */
+  elite?: EliteTrait;
+  /** Called up by a boss: drops nothing. */
+  summoned?: boolean;
 }
 
 export interface Point {
@@ -73,10 +123,12 @@ export interface Pile {
 export interface Trip {
   /** Ids of every item picked up in the tower today. All are lost if the party leaves early. */
   itemIds: Set<string>;
+  /** Shrine blessings for the rest of today's climb, for the whole party. */
+  blessing?: Partial<Stats>;
 }
 
 export function newTrip(): Trip {
-  return { itemIds: new Set() };
+  return { itemIds: new Set(), blessing: {} };
 }
 
 export interface BattleEvent {
@@ -102,6 +154,16 @@ const ENEMY_NAMES: Record<EnemyType, string> = {
   lanternmoth: 'Lanternmoth',
   burrower: 'Burrower',
   tusker: 'River tusker',
+  broodmother: 'Broodmother',
+  grub: 'Grub',
+  ramhorn: 'Ramhorn',
+  mason: 'Mason',
+  thornback: 'Thornback',
+  sporecap: 'Sporecap',
+  glasswing: 'Glasswing',
+  prismeye: 'Prism Eye',
+  cinderhound: 'Cinderhound',
+  ashwraith: 'Ash Wraith',
 };
 
 export interface HeroOptions {
@@ -189,6 +251,23 @@ export const ENEMY_TUNING: Record<EnemyType, { hitShare: number; hitsToKill: num
   /** Hides underground, then surfaces beside the least armored hero. */
   burrower: { hitShare: 0.11, hitsToKill: 3.5, range: 1, move: 3, defShare: 0.3 },
   tusker: { hitShare: 0.1, hitsToKill: 4, range: 1, move: 4, defShare: 0.2 },
+  /** Bosses of the higher bands. */
+  broodmother: { hitShare: 0.09, hitsToKill: 9, range: 1, move: 2, defShare: 0.4 },
+  grub: { hitShare: 0.04, hitsToKill: 1, range: 1, move: 3, defShare: 0.1 },
+  ramhorn: { hitShare: 0.1, hitsToKill: 10, range: 1, move: 3, defShare: 0.45 },
+  mason: { hitShare: 0.1, hitsToKill: 10, range: 1, move: 3, defShare: 0.5 },
+  /** Hurts whoever hits it in melee. */
+  thornback: { hitShare: 0.08, hitsToKill: 4, range: 1, move: 3, defShare: 0.5 },
+  /** Its spores slow you. */
+  sporecap: { hitShare: 0.05, hitsToKill: 2.5, range: 3, move: 2, defShare: 0.15 },
+  /** Fast and hard to hit. */
+  glasswing: { hitShare: 0.07, hitsToKill: 2, range: 1, move: 5, defShare: 0.1 },
+  /** Aims one turn, fires hard the next. */
+  prismeye: { hitShare: 0.06, hitsToKill: 2, range: 5, move: 2, defShare: 0.1 },
+  /** Hits harder when another hound is beside its prey. */
+  cinderhound: { hitShare: 0.075, hitsToKill: 2.5, range: 1, move: 5, defShare: 0.2 },
+  /** Its touch drains mana. */
+  ashwraith: { hitShare: 0.06, hitsToKill: 2.5, range: 3, move: 3, defShare: 0.15 },
 };
 
 /** How much weaker a floor's enemies are for each level the hero is above it. */
@@ -207,7 +286,8 @@ export function enemyStats(type: EnemyType, floor: number, difficulty = 1): { st
   // Raw damage that lands as hitShare of the reference HP after the reference Defense.
   const dmg = Math.max(1, Math.round(rawFor(t.hitShare * ref.hp * earlyBite(floor) * difficulty, ref.def)));
   const hp = Math.max(4, Math.round(t.hitsToKill * mitigate(ref.dmg, def) * difficulty));
-  const stats: Stats = { ...ZERO_STATS, hit: 0.85, crit: type === 'bellWarden' ? 0.05 : 0.03, def, dmg, dodge: (type === 'needler' ? 10 : 5) + floor };
+  const dodgeBase = type === 'needler' ? 10 : type === 'glasswing' ? 20 : 5;
+  const stats: Stats = { ...ZERO_STATS, hit: 0.85, crit: BOSSES.includes(type) ? 0.05 : 0.03, def, dmg, dodge: dodgeBase + floor };
   return { stats, hp, range: t.range, move: t.move };
 }
 
@@ -238,6 +318,13 @@ export class Battle {
   bossDefeated = false;
   /** Heroes who fell on this floor, in order. */
   fallen: Hero[] = [];
+  /** This floor's special event, if any. */
+  event: FloorEvent | null = null;
+  traps: Trap[] = [];
+  shrine: Shrine | null = null;
+  vault: Vault | null = null;
+  /** Walls the Mason raised, by tile, with turns left. */
+  tempWalls = new Map<string, number>();
 
   constructor(party: Hero | Hero[], floor: number, seed: number, opts: BattleOptions = {}) {
     this.party = Array.isArray(party) ? party : [party];
@@ -265,11 +352,15 @@ export class Battle {
       this.units.push(u);
     });
     for (const e of layout.enemies) this.units.push(this.makeEnemy(e.type, e.x, e.y, e.id));
+    if (!this.guard && floor >= 5) this.addVariety();
     if (this.guard) {
       for (const u of this.units) if (u.kind === 'enemy') u.awake = true;
       this.push({ kind: 'info', text: `Night watch: ${layout.enemies.length} shapes come out of the dark toward the palisade.` });
     } else {
-      this.push({ kind: 'info', text: `${this.party.length > 1 ? 'Your party enters' : 'You enter'} Floor ${floor}. It feels ${difficultyFeel(this.difficulty)} (x${this.difficulty.toFixed(2)}).` });
+      this.push({ kind: 'info', text: `${this.party.length > 1 ? 'Your party enters' : 'You enter'} Floor ${floor}${floor >= 5 ? `, in ${bandOf(floor).name}` : ''}. It feels ${difficultyFeel(this.difficulty)} (x${this.difficulty.toFixed(2)}).` });
+      if (this.event) this.push({ kind: 'info', text: EVENT_TEXT[this.event] });
+      const elites = this.enemies().filter((e) => e.elite);
+      if (elites.length) this.push({ kind: 'info', text: `Something here is stronger than the rest: ${elites.map((e) => e.name).join(', ')}.` });
     }
     this.updateAwake();
   }
@@ -308,6 +399,7 @@ export class Battle {
   private heroStats(hero: Hero, idx: number): Stats {
     const stats = totalStats(hero);
     for (const [k, v] of Object.entries(this.heroOpts[idx]?.bonus ?? {})) stats[k as keyof Stats] += v ?? 0;
+    for (const [k, v] of Object.entries(this.trip?.blessing ?? {})) stats[k as keyof Stats] += v ?? 0;
     return stats;
   }
 
@@ -325,11 +417,145 @@ export class Battle {
   private makeEnemy(type: EnemyType, x: number, y: number, id: string): Unit {
     const e = enemyStats(type, this.floor, this.difficulty);
     return {
-      id, kind: 'enemy', name: ENEMY_NAMES[type], enemyType: type, isBoss: type === 'bellWarden', x, y,
+      id, kind: 'enemy', name: isElder(this.floor) && BOSSES.includes(type) ? `Elder ${ENEMY_NAMES[type]}` : ENEMY_NAMES[type], enemyType: type, isBoss: BOSSES.includes(type), x, y,
       hp: e.hp, maxHp: e.hp, mp: 0, maxMp: 0, stats: e.stats, range: e.range, moveTiles: e.move,
       awake: false, statuses: { stun: 0, slow: 0, brace: false }, bossTurns: 0,
       moved: false, acted: false, cooldowns: {}, usedThisFloor: [], burrowed: type === 'burrower',
     };
+  }
+
+  /** Floors from 5 up: elites, traps (from 6), and now and then a special floor. */
+  private addVariety(): void {
+    const regular = () => this.enemies().filter((e) => !e.isBoss);
+    if (this.rng.chance(EVENT_CHANCE)) this.event = this.rng.pick(['shrine', 'swarm', 'dark', 'vault'] as const);
+    if (this.event === 'swarm') {
+      // Twice as many, each much weaker.
+      const pool = poolFor(this.floor);
+      const n = regular().length;
+      for (let i = 0; i < n; i++) {
+        const p = this.freeTile(3, WIDTH - 3);
+        if (p) this.units.push(this.makeEnemy(this.rng.pick(pool), p.x, p.y, `w${i}`));
+      }
+      for (const e of regular()) {
+        e.maxHp = Math.max(3, Math.round(e.maxHp * 0.55));
+        e.hp = e.maxHp;
+        e.stats = { ...e.stats, dmg: Math.max(1, Math.round(e.stats.dmg * 0.8)) };
+      }
+    } else {
+      for (const e of regular()) if (this.rng.chance(ELITE_CHANCE)) this.makeElite(e, this.rng.pick(ELITE_TRAITS));
+    }
+    if (this.event === 'vault') {
+      const p = this.freeTile(WIDTH - 7, WIDTH - 4);
+      const g = p && this.freeTile(Math.max(1, p.x - 1), p.x + 1, (q) => dist(q, p) === 1);
+      if (p && g) {
+        const guard = this.makeEnemy(this.rng.pick(poolFor(this.floor)), g.x, g.y, 'vaultGuard');
+        this.makeElite(guard, this.rng.pick(ELITE_TRAITS));
+        this.units.push(guard);
+        this.vault = { x: p.x, y: p.y, opened: false, guardId: guard.id };
+      } else this.event = null;
+    }
+    if (this.event === 'shrine') {
+      const p = this.freeTile(4, WIDTH - 5);
+      if (p) {
+        const ref = referenceHero(this.floor);
+        const all: Blessing[] = [
+          { label: 'Vigor: more max HP', bonus: { hp: Math.round(ref.hp * 0.12) } },
+          { label: 'Edge: more Damage', bonus: { dmg: Math.round(ref.dmg * 0.15) } },
+          { label: 'Ward: more Defense', bonus: { def: Math.round(ref.def * 0.15) } },
+          { label: 'Focus: more Magic', bonus: { magic: Math.round(ref.dmg * 0.25) } },
+          { label: 'Keen eye: better aim and crits', bonus: { hit: 0.05, crit: 0.03 } },
+        ];
+        const a = this.rng.pick(all);
+        const b = this.rng.pick(all.filter((x) => x !== a));
+        this.shrine = { x: p.x, y: p.y, options: [a, b], used: false };
+      } else this.event = null;
+    }
+    if (this.floor >= 6) {
+      const n = Math.min(5, 2 + Math.floor((this.floor - 6) / 5));
+      for (let i = 0; i < n; i++) {
+        const p = this.freeTile(2, WIDTH - 3);
+        if (p) this.traps.push({ ...p, kind: this.rng.pick(['spike', 'snare', 'glyph'] as const), revealed: false });
+      }
+      this.revealTraps();
+    }
+  }
+
+  /** A random open tile with no unit, orb, trap, shrine or vault on it. */
+  private freeTile(minX: number, maxX: number, ok: (p: Point) => boolean = () => true): Point | null {
+    for (let tries = 0; tries < 200; tries++) {
+      const p = { x: this.rng.int(minX, maxX), y: this.rng.int(0, HEIGHT - 1) };
+      if (this.isWall(p.x, p.y) || this.unitAt(p.x, p.y)) continue;
+      if (p.x === this.startOrb.x && p.y === this.startOrb.y) continue;
+      if (this.traps.some((t) => t.x === p.x && t.y === p.y)) continue;
+      if (this.shrine && this.shrine.x === p.x && this.shrine.y === p.y) continue;
+      if (this.vault && this.vault.x === p.x && this.vault.y === p.y) continue;
+      if (!ok(p)) continue;
+      return p;
+    }
+    return null;
+  }
+
+  private makeElite(e: Unit, trait: EliteTrait): void {
+    e.elite = trait;
+    e.name = `${ELITE_NAMES[trait]} ${e.name}`;
+    e.maxHp = Math.round(e.maxHp * 1.5);
+    e.hp = e.maxHp;
+    if (trait === 'armored') e.stats = { ...e.stats, def: Math.round(e.stats.def * 1.8) + 2 };
+    if (trait === 'swift') { e.moveTiles += 2; e.stats = { ...e.stats, dodge: e.stats.dodge + 10 }; }
+  }
+
+  /** A lumen standing within 2 tiles sees traps clearly. */
+  private revealTraps(): void {
+    for (const t of this.traps) {
+      if (t.revealed) continue;
+      if (this.livingHeroes().some((u) => this.heroOf(u).classId === 'lumen' && dist(u, t) <= 2)) t.revealed = true;
+    }
+  }
+
+  private springTrap(h: Unit): void {
+    const i = this.traps.findIndex((t) => t.x === h.x && t.y === h.y);
+    if (i < 0) return;
+    const t = this.traps[i];
+    this.traps.splice(i, 1);
+    if (t.kind === 'spike') {
+      const amount = Math.max(1, Math.round(h.maxHp * 0.12));
+      h.hp = Math.max(0, h.hp - amount);
+      this.push({ kind: 'attack', targetId: h.id, amount, text: `Spikes jab up under ${h.name} for ${amount}!` });
+      if (h.hp === 0) this.onDeath(h, h);
+    } else if (t.kind === 'snare') {
+      h.statuses.snare = 1;
+      this.push({ kind: 'info', unitId: h.id, text: `A snare catches ${h.name}'s foot. They lose their next Move.` });
+    } else {
+      const amount = Math.round(h.maxMp * 0.3);
+      h.mp = Math.max(0, h.mp - amount);
+      this.push({ kind: 'info', unitId: h.id, text: `A glyph flares under ${h.name} and drains ${amount} MP.` });
+    }
+  }
+
+  /** Whether a tile can be seen (a dark floor shows only what is near your heroes). */
+  canSee(p: Point): boolean {
+    return this.event !== 'dark' || this.livingHeroes().some((u) => dist(u, p) <= 3);
+  }
+
+  /** At the shrine: take one blessing for the whole party, for the rest of today's climb. */
+  takeBlessing(i: number): boolean {
+    const s = this.shrine;
+    if (!s || s.used || this.phase !== 'player') return false;
+    if (!this.livingHeroes().some((u) => dist(u, s) <= 1)) return false;
+    const b = s.options[i];
+    if (!b) return false;
+    s.used = true;
+    const bl = (this.trip.blessing ??= {});
+    for (const [k, v] of Object.entries(b.bonus)) bl[k as keyof Stats] = (bl[k as keyof Stats] ?? 0) + (v ?? 0);
+    for (const u of this.livingHeroes()) this.refreshHeroStats(u.heroIdx!);
+    this.push({ kind: 'info', text: `The shrine glows. ${b.label} for the rest of today's climb.` });
+    return true;
+  }
+
+  /** The shrine is within reach of a hero and unused. */
+  shrineReady(): boolean {
+    const s = this.shrine;
+    return !!s && !s.used && this.phase === 'player' && this.livingHeroes().some((u) => dist(u, s) <= 1);
   }
 
   // ---------- queries ----------
@@ -362,7 +588,7 @@ export class Battle {
   }
 
   isWall(x: number, y: number): boolean {
-    return x < 0 || y < 0 || x >= WIDTH || y >= HEIGHT || this.walls[y * WIDTH + x];
+    return x < 0 || y < 0 || x >= WIDTH || y >= HEIGHT || this.walls[y * WIDTH + x] || this.tempWalls.has(`${x},${y}`);
   }
 
   inCombat(): boolean {
@@ -457,8 +683,11 @@ export class Battle {
     h.y = y;
     h.moved = true;
     this.push({ kind: 'move', unitId: h.id, from, to: { x, y }, text: '' });
+    this.springTrap(h);
+    if (this.phase !== 'player') return true;
+    this.revealTraps();
     this.updateAwake();
-    this.tryPickups(h);
+    if (h.hp > 0) this.tryPickups(h);
     this.afterStep();
     return true;
   }
@@ -653,7 +882,22 @@ export class Battle {
       kind: 'attack', unitId: att.id, targetId: target.id, amount,
       text: `${att.name} ${opts.label} ${target.name} for ${amount}${crit ? ' (critical!)' : ''}.`,
     });
+    if (att.elite === 'vampiric' && att.hp > 0) {
+      const heal = Math.min(att.maxHp - att.hp, Math.round(amount * 0.5));
+      if (heal > 0) { att.hp += heal; this.push({ kind: 'heal', unitId: att.id, amount: heal, text: `${att.name} drinks ${heal} HP from the wound.` }); }
+    }
+    if (target.kind === 'hero' && target.hp > 0) {
+      if (att.enemyType === 'sporecap') { target.statuses.slow = Math.max(target.statuses.slow, 1); this.push({ kind: 'info', unitId: target.id, text: `Spores cling to ${target.name}: slowed next turn.` }); }
+      if (att.enemyType === 'ashwraith') { const d = Math.max(2, Math.round(target.maxMp * 0.15)); target.mp = Math.max(0, target.mp - d); this.push({ kind: 'info', unitId: target.id, text: `The Ash Wraith's touch drains ${d} MP from ${target.name}.` }); }
+    }
     if (target.hp === 0) this.onDeath(target, att);
+    // Thorns: hitting a thornback up close hurts.
+    if (target.enemyType === 'thornback' && att.kind === 'hero' && dist(att, target) <= 1 && att.hp > 0) {
+      const back = Math.max(1, Math.round(amount * 0.25));
+      att.hp = Math.max(0, att.hp - back);
+      this.push({ kind: 'attack', unitId: target.id, targetId: att.id, amount: back, text: `Thorns prick ${att.name} for ${back}.` });
+      if (att.hp === 0) this.onDeath(att, target);
+    }
     return true;
   }
 
@@ -682,6 +926,11 @@ export class Battle {
     }
     this.push({ kind: 'death', unitId: dead.id, text: `${dead.name} falls.` });
     if (dead.enemyType === 'shardling') this.splitShards(dead);
+    if (dead.elite === 'volatile') {
+      this.push({ kind: 'info', unitId: dead.id, text: `${dead.name} bursts!` });
+      for (const u of this.livingHeroes()) if (dist(u, dead) <= 1 && this.phase === 'player') this.strike(dead, u, dead.stats.dmg, { label: 'bursts over', sureHit: true });
+      if (this.phase !== 'player') return;
+    }
     if (this.guard && this.enemies().length === 0) {
       this.phase = 'cleared';
       this.push({ kind: 'info', text: 'The last of them falls. The night goes quiet again.' });
@@ -694,6 +943,7 @@ export class Battle {
     if (dead.isBoss) {
       this.bossDefeated = true;
       this.telegraph = [];
+      this.tempWalls.clear();
       this.chest = { x: dead.x, y: dead.y, opened: false };
       this.bossOrb = this.orbSpotNear(dead);
       this.push({ kind: 'info', text: `The boss falls! A chest appears, and the boss orb glows. Step on the orb to clear Floor ${this.floor}.` });
@@ -702,8 +952,10 @@ export class Battle {
     }
     // Things that spill out of the tower into the world drop nothing: no gear, no coins.
     if (this.guard) return;
+    if (dead.summoned) return;
     const finder = killer.kind === 'hero' ? this.heroOf(killer) : this.hero;
-    if (this.rng.chance(0.35)) this.giveLoot(finder, [generateItem(this.floor, this.rng)], 0);
+    if (dead.elite) this.giveLoot(finder, [generateItem(this.floor, this.rng, this.rng.chance(0.3) ? { rarity: 'rare' } : {})], 0);
+    else if (this.rng.chance(0.35)) this.giveLoot(finder, [generateItem(this.floor, this.rng)], 0);
     const coins = this.rng.int(0, 2 + this.floor);
     if (coins > 0) finder.coins += coins;
   }
@@ -759,6 +1011,19 @@ export class Battle {
       const items = [generateItem(this.floor, this.rng), generateItem(this.floor, this.rng)];
       if (this.rng.chance(0.5)) items.push(generateItem(this.floor, this.rng, { rarity: 'rare' }));
       this.giveLoot(hero, items, this.rng.int(5, 10) + this.floor * 3);
+    }
+    // The vault opens once its guardian is down.
+    const v = this.vault;
+    if (v && !v.opened && dist(h, v) <= 1) {
+      const guard = this.units.find((u) => u.id === v.guardId);
+      if (guard && guard.hp > 0) this.push({ kind: 'info', text: `The vault is sealed while ${guard.name} stands.` });
+      else {
+        v.opened = true;
+        this.push({ kind: 'info', text: `${h.name} opens the vault.` });
+        const items = [generateItem(this.floor, this.rng), generateItem(this.floor, this.rng)];
+        if (this.rng.chance(0.75)) items.push(generateItem(this.floor, this.rng, { rarity: 'rare' }));
+        this.giveLoot(hero, items, this.rng.int(5, 10) + this.floor * 2);
+      }
     }
     // A fallen friend's gear.
     for (const pile of this.piles) {
@@ -848,6 +1113,7 @@ export class Battle {
   }
 
   private runEnemyPhase(): void {
+    for (const h of this.livingHeroes()) if (h.statuses.slow > 0) h.statuses.slow -= 1;
     const enemyTurn = this.enemies().some((e) => e.awake);
     if (enemyTurn) this.push({ kind: 'phase', side: 'enemy', text: 'Enemy turn' });
     for (const e of this.enemies()) {
@@ -865,6 +1131,10 @@ export class Battle {
       if (e.statuses.slow > 0) e.statuses.slow -= 1;
     }
     if (this.phase !== 'player') return;
+    for (const [k, n] of [...this.tempWalls]) {
+      if (n <= 1) this.tempWalls.delete(k);
+      else this.tempWalls.set(k, n - 1);
+    }
     // start of the party's next turn
     this.turn += 1;
     if (enemyTurn) this.push({ kind: 'phase', side: 'player', text: `Your turn (turn ${this.turn})` });
@@ -881,6 +1151,11 @@ export class Battle {
         h.acted = true;
         this.push({ kind: 'info', unitId: h.id, text: `${h.name} is stunned.` });
       } else stunnedAll = false;
+      if ((h.statuses.snare ?? 0) > 0) {
+        h.statuses.snare = 0;
+        h.moved = true;
+        this.push({ kind: 'info', unitId: h.id, text: `${h.name} works free of the snare (no Move this turn).` });
+      }
     }
     const first = this.livingHeroes().find((u) => !(u.moved && u.acted));
     if (first) this.active = first.heroIdx!;
@@ -891,7 +1166,17 @@ export class Battle {
     if (e.enemyType === 'burrower' && e.burrowed) return this.burrowerTurn(e);
     if (e.enemyType === 'lanternmoth' && this.mothHeal(e)) return;
     if (dist(e, h) > e.range) this.stepToward(e, h, e.range);
-    if (dist(e, h) <= e.range) this.strike(e, h, e.stats.dmg, { label: 'hits' });
+    if (dist(e, h) > e.range) return;
+    if (e.enemyType === 'prismeye') {
+      // Aims one turn, fires hard the next.
+      e.bossTurns += 1;
+      if (e.bossTurns % 2 === 1) { this.push({ kind: 'info', unitId: e.id, text: `The Prism Eye focuses on ${h.name}...` }); return; }
+      this.strike(e, h, Math.round(e.stats.dmg * 1.8), { label: 'fires a beam at' });
+      return;
+    }
+    let raw = e.stats.dmg;
+    if (e.enemyType === 'cinderhound' && this.enemies().some((o) => o !== e && o.enemyType === 'cinderhound' && dist(o, h) <= 1)) raw = Math.round(raw * 1.3);
+    this.strike(e, h, raw, { label: 'hits' });
   }
 
   /** Surfaces next to the least armored hero (it can't attack the turn it comes up). */
@@ -925,8 +1210,108 @@ export class Battle {
     return true;
   }
 
-  /** The Bell Warden telegraphs a cross-shaped toll every third turn, then strikes it. */
   private bossTurn(e: Unit, h: Unit): void {
+    if (e.enemyType === 'broodmother') return this.broodTurn(e, h);
+    if (e.enemyType === 'ramhorn') return this.ramTurn(e, h);
+    if (e.enemyType === 'mason') return this.masonTurn(e, h);
+    return this.bellTurn(e, h);
+  }
+
+  /** The Broodmother swells one turn and births grubs the next, every fourth turn. */
+  private broodTurn(e: Unit, h: Unit): void {
+    e.bossTurns += 1;
+    const phase = e.bossTurns % 4;
+    if (phase === 3) this.push({ kind: 'telegraph', unitId: e.id, text: 'The Broodmother\'s sac swells. Something is about to hatch.' });
+    if (phase === 0) {
+      const alive = this.enemies().filter((u) => u.summoned).length;
+      const want = Math.min((isElder(this.floor) ? 2 : 1), 3 - alive);
+      let n = 0;
+      for (const [dx, dy] of DIRS) {
+        if (n >= want) break;
+        const p = { x: e.x + dx, y: e.y + dy };
+        if (this.isWall(p.x, p.y) || this.unitAt(p.x, p.y)) continue;
+        const g = this.makeEnemy('grub', p.x, p.y, `${e.id}-g${e.bossTurns}-${n}`);
+        g.awake = true;
+        g.summoned = true;
+        this.units.push(g);
+        n++;
+      }
+      this.push({ kind: 'info', unitId: e.id, text: n ? `The Broodmother births ${n} grub${n === 1 ? '' : 's'}!` : 'The Broodmother strains, but there is no room.' });
+      return;
+    }
+    this.enemyTurn(e, h);
+  }
+
+  /** The Ramhorn lowers its head along a line every third turn, then charges down it. */
+  private ramTurn(e: Unit, h: Unit): void {
+    e.bossTurns += 1;
+    if (this.telegraph.length) {
+      this.push({ kind: 'info', unitId: e.id, text: 'The Ramhorn charges!' });
+      const from = { x: e.x, y: e.y };
+      let hitSomeone = false;
+      for (const p of this.telegraph) {
+        const occ = this.unitAt(p.x, p.y);
+        if (occ && occ.kind === 'hero') { this.strike(e, occ, e.stats.dmg * 2, { label: 'rams', sureHit: true }); hitSomeone = true; break; }
+        if (occ || this.isWall(p.x, p.y)) break;
+        e.x = p.x;
+        e.y = p.y;
+      }
+      if (e.x !== from.x || e.y !== from.y) this.push({ kind: 'move', unitId: e.id, from, to: { x: e.x, y: e.y }, text: '' });
+      if (!hitSomeone) this.push({ kind: 'info', text: 'The charge hits nothing but floor.' });
+      this.telegraph = [];
+      return;
+    }
+    if (e.bossTurns % 3 === 0) {
+      const dx = h.x - e.x;
+      const dy = h.y - e.y;
+      const step = Math.abs(dx) >= Math.abs(dy) ? { x: Math.sign(dx), y: 0 } : { x: 0, y: Math.sign(dy) };
+      const tiles: Point[] = [];
+      for (let i = 1; i <= (isElder(this.floor) ? 8 : 6); i++) {
+        const p = { x: e.x + step.x * i, y: e.y + step.y * i };
+        if (this.isWall(p.x, p.y)) break;
+        tiles.push(p);
+      }
+      if (tiles.length) {
+        this.telegraph = tiles;
+        this.push({ kind: 'telegraph', unitId: e.id, text: 'The Ramhorn paws the ground and lowers its horns. Get out of its line!' });
+        return;
+      }
+    }
+    this.enemyTurn(e, h);
+  }
+
+  /** The Mason marks a line of tiles every fourth turn, then raises stone walls there for 4 turns. */
+  private masonTurn(e: Unit, h: Unit): void {
+    e.bossTurns += 1;
+    if (this.telegraph.length) {
+      this.push({ kind: 'info', unitId: e.id, text: 'The Mason slams the floor. Stone walls rise!' });
+      for (const p of this.telegraph) {
+        const occ = this.unitAt(p.x, p.y);
+        if (occ && occ.kind === 'hero') { if (this.phase === 'player') this.strike(e, occ, Math.round(e.stats.dmg * 1.5), { label: 'crushes', sureHit: true }); continue; }
+        if (occ) continue;
+        this.tempWalls.set(`${p.x},${p.y}`, 4);
+      }
+      this.telegraph = [];
+      return;
+    }
+    if (e.bossTurns % 4 === 0) {
+      // A wall through the hero's tile, across the way to the Mason.
+      const across = Math.abs(h.x - e.x) >= Math.abs(h.y - e.y) ? { x: 0, y: 1 } : { x: 1, y: 0 };
+      const half = isElder(this.floor) ? 3 : 2;
+      const tiles: Point[] = [];
+      for (let i = -half; i <= half; i++) {
+        const p = { x: h.x + across.x * i, y: h.y + across.y * i };
+        if (!this.isWall(p.x, p.y) && !(p.x === this.startOrb.x && p.y === this.startOrb.y)) tiles.push(p);
+      }
+      this.telegraph = tiles;
+      this.push({ kind: 'telegraph', unitId: e.id, text: 'The Mason raises its maul. Walls will rise on the marked tiles!' });
+      return;
+    }
+    this.enemyTurn(e, h);
+  }
+
+  /** The Bell Warden telegraphs a cross-shaped toll every third turn, then strikes it. */
+  private bellTurn(e: Unit, h: Unit): void {
     e.bossTurns += 1;
     if (this.telegraph.length > 0) {
       const struck = this.livingHeroes().filter((u) => this.telegraph.some((p) => p.x === u.x && p.y === u.y));
@@ -1016,6 +1401,13 @@ interface Layout {
   enemies: Array<{ type: EnemyType; x: number; y: number; id: string }>;
 }
 
+const EVENT_TEXT: Record<FloorEvent, string> = {
+  shrine: 'A quiet shrine glows somewhere on this floor. Stand beside it to take a blessing.',
+  swarm: 'The floor crawls with things: many of them, each weaker than usual.',
+  dark: 'This floor is dark. You can only see a few tiles around your heroes.',
+  vault: 'A sealed vault stands on this floor, watched by a strong guardian.',
+};
+
 /** The ground outside the palisade at night: sparse cover, the defenders on the left, foes coming from the right. */
 export function generateGuardLayout(types: EnemyType[], rng: Rng): Layout {
   for (let attempt = 0; attempt < 50; attempt++) {
@@ -1093,11 +1485,9 @@ export function generateLayout(floor: number, rng: Rng): Layout {
     };
     const boss = place(WIDTH - 3, WIDTH - 1);
     if (!boss) continue;
-    const enemies: Layout['enemies'] = [{ type: 'bellWarden', ...boss, id: 'boss' }];
+    const enemies: Layout['enemies'] = [{ type: bandOf(floor).boss, ...boss, id: 'boss' }];
     const count = Math.min(5, 4 + Math.floor(floor / 10));
-    const pool: EnemyType[] = floor >= 5
-      ? ['gloop', 'needler', 'brute', 'shardling', 'lanternmoth', 'burrower']
-      : floor >= 3 ? ['gloop', 'needler', 'brute'] : ['gloop', 'needler'];
+    const pool = poolFor(floor);
     let ok = true;
     for (let i = 0; i < count; i++) {
       const p = place(4, WIDTH - 4);

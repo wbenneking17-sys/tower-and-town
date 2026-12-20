@@ -46,7 +46,8 @@ export function smartHeroAct(b: Battle): void {
     if (dist(h, t) <= h.range) return b.heroAttack(t.id);
     return false;
   };
-  const tiles = (): Point[] => [...b.reachable().keys()].map((k) => { const [x, y] = k.split(',').map(Number); return { x, y }; });
+  const trapped = new Set(b.traps.filter((t) => t.revealed).map(key));
+  const tiles = (): Point[] => [...b.reachable().keys()].filter((k) => !trapped.has(k)).map((k) => { const [x, y] = k.split(',').map(Number); return { x, y }; });
   const threat = (p: Point) => Math.min(99, ...awake.filter((e) => e.range === 1).map((e) => dist(p, e) - e.moveTiles));
   const safeScore = (p: Point) => (danger.has(key(p)) ? -100 : 0) + (cls === 'lumen' ? Math.min(threat(p), 3) : 0);
 
@@ -111,6 +112,7 @@ export function smartTurn(b: Battle): void {
   for (const u of b.livingHeroes()) {
     if (b.phase !== 'player' || b.turn !== turn) return;
     if (!b.selectHero(u.heroIdx!)) continue;
+    if (b.shrineReady()) b.takeBlessing(0);
     if (b.bossDefeated) {
       if (b.chest && !b.chest.opened) walkToward(b, b.chest);
       else if (b.bossOrb) walkToward(b, b.bossOrb);
