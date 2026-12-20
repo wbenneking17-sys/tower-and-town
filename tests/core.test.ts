@@ -266,3 +266,21 @@ describe('battles', () => {
     expect(b.targetFor(boss)?.id).toBe(hc.id);
   });
 });
+
+describe('floor difficulty roll', () => {
+  it('rolls between x0.5 and x1.25, the same for the same seed, and scales enemies', async () => {
+    const { rollDifficulty, enemyStats } = await import('../src/core/battle');
+    const rolls = Array.from({ length: 400 }, (_, i) => rollDifficulty(i * 7919 + 3));
+    expect(Math.min(...rolls)).toBeGreaterThanOrEqual(0.5);
+    expect(Math.max(...rolls)).toBeLessThanOrEqual(1.25);
+    expect(Math.min(...rolls)).toBeLessThan(0.55);
+    expect(Math.max(...rolls)).toBeGreaterThan(1.2);
+    expect(rollDifficulty(42)).toBe(rollDifficulty(42));
+    const easy = new Battle(newHero('A', 'bulwark'), 3, 5, { difficulty: 0.5 });
+    const hard = new Battle(newHero('A', 'bulwark'), 3, 5, { difficulty: 1.25 });
+    const e0 = easy.units.find((u) => u.isBoss)!, e1 = hard.units.find((u) => u.isBoss)!;
+    expect(e1.maxHp).toBeGreaterThan(e0.maxHp * 2);
+    expect(e1.stats.dmg).toBeGreaterThan(e0.stats.dmg);
+    expect(enemyStats('gloop', 3, 1).hp).toBe(enemyStats('gloop', 3).hp);
+  });
+});

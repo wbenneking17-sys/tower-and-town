@@ -3,7 +3,7 @@ import type { AbilityDef, Hero } from './core/hero';
 import { CLASSES, MAX_POTIONS, bagLimit, canEquip, equip, heroLevel, totalStats, unequip, discard } from './core/hero';
 import { describeEffect } from './core/items';
 import type { Battle } from './core/battle';
-import { enemyStats, mitigate } from './core/battle';
+import { difficultyFeel, enemyStats, mitigate } from './core/battle';
 import { smartTurn } from './core/autoplay';
 import type { Item } from './core/types';
 import { INVENTORY_SLOTS, SLOTS, SLOT_LABELS } from './core/types';
@@ -1107,7 +1107,7 @@ function doorWarning(b: Battle): HTMLElement {
     return { name: b.heroOf(u).name.split(' ')[0], hit, share, hp: u.hp };
   });
   const worst = parts.sort((a, c) => c.share - a.share)[0];
-  const text = `On floor ${b.floor + 1}, a gloop hits ${parts.map((x) => `${x.name} for about ${x.hit}`).join(', ')}.`;
+  const text = `On a usual floor ${b.floor + 1}, a gloop hits ${parts.map((x) => `${x.name} for about ${x.hit}`).join(', ')}. Each visit can be easier or harder (x0.5 to x1.25).`;
   const danger = worst && (worst.share >= 0.2 || worst.hit * 3 >= worst.hp);
   return el('div', { class: danger ? 'warn' : 'tiny', style: 'flex-basis:100%' }, danger ? `${text} ${worst.name} would not last long. Equip what you found, or go home.` : text);
 }
@@ -1192,6 +1192,7 @@ function renderBattle(): void {
   side.replaceChildren(
     el('div', {},
       el('h2', {}, `Floor ${b.floor}`),
+      el('div', { class: b.difficulty > 1.1 ? 'warn' : 'small' }, `This floor feels ${difficultyFeel(b.difficulty)} (x${b.difficulty.toFixed(2)}).`),
       el('div', { class: 'tiny' }, `Tower time so far: ${w.tripHours.toFixed(1)} hours. Outside, it is ${w.clock()}.`),
     ),
     rows,

@@ -114,6 +114,26 @@ export interface BattleOptions {
   /** Per party member, in party order. */
   heroes?: HeroOptions[];
   trip?: Trip;
+  /** Fixes the floor's difficulty roll instead of rolling it (sims and tests). */
+  difficulty?: number;
+}
+
+/** Each floor rolls how hard it is this time: enemy HP and hit strength times 0.5 to 1.25. */
+export const FLOOR_DIFFICULTY_MIN = 0.5;
+export const FLOOR_DIFFICULTY_MAX = 1.25;
+
+/** The floor's difficulty roll for a seed. Uses its own stream so layouts don't change. */
+export function rollDifficulty(seed: number): number {
+  const r = new Rng((seed ^ 0x5bd1e995) >>> 0).next();
+  return Math.round((FLOOR_DIFFICULTY_MIN + r * (FLOOR_DIFFICULTY_MAX - FLOOR_DIFFICULTY_MIN)) * 100) / 100;
+}
+
+/** How a floor's difficulty roll feels to the climber who walks in. */
+export function difficultyFeel(d: number): string {
+  if (d < 0.7) return 'quiet, much easier than usual';
+  if (d < 0.9) return 'calmer than usual';
+  if (d <= 1.1) return 'about as usual';
+  return 'restless, harder than usual';
 }
 
 /** Share of max HP and MP you recover on the stairs between floors when you keep climbing. */
@@ -176,19 +196,21 @@ export function earlyBite(floor: number): number {
 }
 
 /** A floor's enemies are the same whoever walks in. Gear decides how much they hurt. */
-export function enemyStats(type: EnemyType, floor: number): { stats: Stats; hp: number; range: number; move: number } {
+export function enemyStats(type: EnemyType, floor: number, difficulty = 1): { stats: Stats; hp: number; range: number; move: number } {
   const t = ENEMY_TUNING[type];
   const ref = referenceHero(floor);
   const def = Math.round(ref.def * t.defShare * 0.5);
   // Raw damage that lands as hitShare of the reference HP after the reference Defense.
-  const dmg = Math.max(1, Math.round(rawFor(t.hitShare * ref.hp * earlyBite(floor), ref.def)));
-  const hp = Math.max(4, Math.round(t.hitsToKill * mitigate(ref.dmg, def)));
+  const dmg = Math.max(1, Math.round(rawFor(t.hitShare * ref.hp * earlyBite(floor) * difficulty, ref.def)));
+  const hp = Math.max(4, Math.round(t.hitsToKill * mitigate(ref.dmg, def) * difficulty));
   const stats: Stats = { ...ZERO_STATS, hit: 0.85, crit: type === 'bellWarden' ? 0.05 : 0.03, def, dmg, dodge: (type === 'needler' ? 10 : 5) + floor };
   return { stats, hp, range: t.range, move: t.move };
 }
 
 export class Battle {
   readonly floor: number;
+  /** This visit's difficulty roll: enemy HP and hit strength are multiplied by it. */
+  readonly difficulty: number;
   readonly party: Hero[];
   readonly rng: Rng;
   readonly trip: Trip;
@@ -216,6 +238,7 @@ export class Battle {
     if (this.party.length < 1 || this.party.length > 4) throw new Error('A party is 1 to 4 heroes.');
     this.floor = floor;
     this.rng = new Rng(seed);
+    this.difficulty = opts.difficulty ?? rollDifficulty(seed);
     this.trip = opts.trip ?? newTrip();
     this.heroOpts = this.party.map((_, i) => opts.heroes?.[i] ?? {});
     const layout = generateLayout(floor, this.rng);
@@ -235,7 +258,7 @@ export class Battle {
       this.units.push(u);
     });
     for (const e of layout.enemies) this.units.push(this.makeEnemy(e.type, e.x, e.y, e.id));
-    this.push({ kind: 'info', text: `${this.party.length > 1 ? 'Your party enters' : 'You enter'} Floor ${floor}.` });
+    this.push({ kind: 'info', text: `${this.party.length > 1 ? 'Your party enters' : 'You enter'} Floor ${floor}. It feels ${difficultyFeel(this.difficulty)} (x${this.difficulty.toFixed(2)}).` });
     this.updateAwake();
   }
 
@@ -288,7 +311,7 @@ export class Battle {
   }
 
   private makeEnemy(type: EnemyType, x: number, y: number, id: string): Unit {
-    const e = enemyStats(type, this.floor);
+    const e = enemyStats(type, this.floor, this.difficulty);
     return {
       id, kind: 'enemy', name: ENEMY_NAMES[type], enemyType: type, isBoss: type === 'bellWarden', x, y,
       hp: e.hp, maxHp: e.hp, mp: 0, maxMp: 0, stats: e.stats, range: e.range, moveTiles: e.move,
