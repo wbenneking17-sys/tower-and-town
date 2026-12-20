@@ -14,7 +14,7 @@ import { jobName } from './world/jobs';
 import type { JobId } from './world/jobs';
 import { feeling, feelingWord, moodWord, partnerOf, years } from './world/people';
 import type { Assignment, Gender, Person } from './world/people';
-import { BESTIARY, CHEST_SLOTS, TOWER_STAGES, WAVE_LEVEL, cleanseNeed, towerFloor, towerStage, pushRadius, DINNER, MEALS, SOAK_PRICE, SPAR_PRICE, TOWER_CLOSES, World, heroesNeeded, levelThreshold, upkeep } from './world/world';
+import { BESTIARY, CHEST_SLOTS, TOWER_STAGES, WAVE_LEVEL, cleanseNeed, towerFloor, towerStage, pushRadius, DINNER, MEALS, SOAK_PRICE, SPAR_PRICE, TOWER_CLOSES, World, heroesNeeded, levelThreshold, upkeep, RISK_LABEL, riskStyle } from './world/world';
 import type { MealId } from './world/world';
 
 const side = document.getElementById('side')!;
@@ -225,7 +225,7 @@ function roleLine(p: Person): string {
   if (p.role === 'hero') {
     const lvl = p.hero ? heroLevel(p.hero) : 1;
     const cls = p.hero ? CLASSES[p.hero.classId].name : 'Hero';
-    return `Hero, ${cls}, level ${lvl}${p.job === 'mayor' ? ', and mayor' : ''}`;
+    return `Hero, ${cls}, level ${lvl}${p.job === 'mayor' ? ', and mayor' : ''}${p.isPlayer ? '' : ` · ${RISK_LABEL[riskStyle(p)].toLowerCase()} in the tower`}`;
   }
   if (p.role === 'bygone') return `Bygone hero${p.hero ? `, once level ${heroLevel(p.hero)}` : ''}`;
   if (!p.job) return 'Out of work';

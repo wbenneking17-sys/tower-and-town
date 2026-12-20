@@ -279,6 +279,27 @@ export function trainingBonus(p: Person): Partial<Stats> {
   if (t <= 0) return {};
   return { hit: Math.round(t * 0.05 * 100) / 100, dodge: Math.round(t * 3) };
 }
+/** How a hero weighs risk in the tower. Most are careful; some take calculated risks; a few charge in. */
+export type RiskStyle = 'careful' | 'calculated' | 'reckless';
+export function riskStyle(p: Person): RiskStyle {
+  const c = p.personality.courage;
+  return c >= 0.85 ? 'reckless' : c >= 0.55 ? 'calculated' : 'careful';
+}
+export const RISK_LABEL: Record<RiskStyle, string> = { careful: 'Careful', calculated: 'Takes calculated risks', reckless: 'Reckless' };
+/** Gear slots a hero has nothing in. */
+export function emptySlots(p: Person): number {
+  return p.hero ? SLOTS.filter((s) => !p.hero!.equipment[s]).length : 0;
+}
+
+/** Running for the start orb: 5% that someone doesn't make it when badly hurt (30% HP or less), less when they run sooner. */
+export function fleeRisk(hpShare: number): number {
+  return 0.05 * Math.max(0, Math.min(1, (0.6 - hpShare) / 0.3));
+}
+
+/** Counts of how NPC climbs end, for sims. */
+export const CLIMB_STATS: Record<string, number> = {};
+function stat(k: string): void { CLIMB_STATS[k] = (CLIMB_STATS[k] ?? 0) + 1; }
+
 /** Days the tower stays restless after a hero falls. */
 export const STIR_DAYS = 5;
 
@@ -1608,22 +1629,50 @@ export class World {
     return this.npcPartyClimb([p]);
   }
 
-  /** One hero or a party climbs off-screen. Alone, heroes judge by gear; together they dare one floor more. */
+  /** How many floors a hero means to climb today, and why it stops there. */
+  climbPlan(p: Person, group: Person[]): { floors: number; why: string } {
+    const hero = p.hero!;
+    const style = riskStyle(p);
+    const lvl = heroLevel(hero);
+    // A smart hero repeats floor 1 until every slot holds something. Calculated risk-takers skip that some days; the reckless never bother.
+    const empty = emptySlots(p);
+    const fillFirst = empty > 0 && (style === 'careful' || (style === 'calculated' && this.rng.chance(0.5)));
+    if (fillFirst) return { floors: 1, why: `stayed on floor 1 until all their gear slots are filled (${empty} empty)` };
+    const worn = SLOTS.map((s) => hero.equipment[s]?.floor ?? 0);
+    const gearLevel = Math.floor(worn.reduce((a, b) => a + b, 0) / SLOTS.length);
+    // With every slot filled with gear from their own level, they reach for the next floor. With gear one level behind,
+    // they work their highest floor to catch it up. Further behind than that, they keep well below it.
+    const lastHero = style !== 'reckless' && this.heroes().filter((h) => !h.gone).length <= 1;
+    let floors: number;
+    let margin = 0;
+    if (empty === 0 && gearLevel >= lvl) floors = lvl + 1;
+    else if (empty === 0 && gearLevel + 1 >= lvl) floors = lvl;
+    else {
+      floors = Math.min(lvl, gearLevel);
+      margin = style === 'reckless' ? 1 : style === 'calculated' ? 2 : p.personality.courage < 0.3 ? 4 : 3;
+    }
+    if (lastHero) margin += 1;
+    if (style === 'reckless' && this.rng.chance(0.4)) margin -= 1;
+    // Together they dare a floor more, but only when everyone in the party is seasoned.
+    if (group.length > 1 && group.every((g) => heroLevel(g.hero!) >= 4)) margin -= 1;
+    floors = Math.max(1, floors - margin);
+    return { floors, why: '' };
+  }
+
+  /** One hero or a party climbs off-screen. Each judges by gear, level and temperament; the party goes as far as its most careful member. */
   npcPartyClimb(group: Person[]): ClimbReport {
-    const comfortOf = (p: Person) => {
-      const hero = p.hero!;
-      const worn = SLOTS.map((s) => hero.equipment[s]?.floor ?? 0);
-      const gearLevel = Math.floor(worn.reduce((a, b) => a + b, 0) / SLOTS.length);
-      const margin = (p.personality.courage >= 0.7 ? 2 : p.personality.courage >= 0.4 ? 3 : 4) - (group.length > 1 ? 1 : 0);
-      return Math.max(1, Math.min(heroLevel(hero), gearLevel) - margin);
-    };
-    const comfort = Math.min(...group.map(comfortOf));
+    const plans = group.map((p) => this.climbPlan(p, group));
+    const comfort = Math.min(...plans.map((pl) => pl.floors));
+    const planWhy = plans.find((pl) => pl.floors === comfort && pl.why)?.why;
+    const styles = group.map(riskStyle);
+    const most = styles.includes('careful') ? 'careful' : styles.includes('calculated') ? 'calculated' : 'reckless';
     const lvl = Math.max(...group.map((p) => heroLevel(p.hero!)));
     const trip = newTrip();
     let crew = [...group];
     let carry: Map<Person, { hp: number; mp: number }> = new Map();
     let floors = 0;
     let hours = 0;
+    let why = '';
     const fallen: Person[] = [];
     const fade = () => {
       for (const p of crew) {
@@ -1636,24 +1685,42 @@ export class World {
       const b = new Battle(crew.map((p) => p.hero!), f, this.floorSeed(f + 31), {
         heroes: crew.map((p) => ({ carry: carry.get(p), bonus: trainingBonus(p) })), trip,
       });
+      // They feel the floor out as they walk in. A hard one sends the careful straight back out the start orb,
+      // even though it costs the day's finds; a calculated risk-taker only turns from the hardest; the reckless charge in.
+      // Once carrying finds, they weigh what turning back would cost and only turn from the very hardest.
+      const green = crew.some((p) => heroLevel(p.hero!) <= 3);
+      const bailAt = most === 'careful' ? (floors > 0 ? 1.18 : green ? 1.02 : 1.1) : most === 'calculated' ? (floors > 0 ? 1.22 : green ? 1.05 : 1.15) : Infinity;
+      // A veteran shrugs off a hard floor well below their limit; it's the top floors and the green who turn back.
+      const nearTop = green || f >= comfort - (most === 'careful' ? 1 : 0);
+      if (nearTop && b.difficulty > bailAt) {
+        if (floors > 0) fade();
+        why = `turned back on floor ${f}: it felt restless${floors > 0 ? ', and they lost what they had found' : ''}`;
+        stat(floors > 0 ? 'bailLostFinds' : 'bailFloor1');
+        floors = 0;
+        break;
+      }
       // Climb turn by turn. Anyone badly hurt calls a retreat to the start orb; it usually works.
-      const fleeAt = (p: Person) => 0.3 + (1 - p.personality.courage) * 0.2;
+      const fleeAt = (p: Person) => 0.4 + (1 - p.personality.courage) * 0.2 + (heroLevel(p.hero!) <= 3 && riskStyle(p) !== 'reckless' ? 0.1 : 0);
       let fled = false;
+      let fledAt = 1;
       // A floor that drags on past 60 turns: they give up and walk out the start orb.
       for (let t = 0; t < 60 && b.phase === 'player'; t++) {
         smartTurn(b);
         if (b.phase !== 'player') break;
-        if (b.livingHeroes().some((u) => u.hp < u.maxHp * fleeAt(crew[u.heroIdx!]))) { fled = true; break; }
+        if (b.livingHeroes().some((u) => u.hp < u.maxHp * fleeAt(crew[u.heroIdx!]))) { fled = true; fledAt = b.livingHeroes().reduce((m, u) => Math.min(m, u.hp / u.maxHp), 1); break; }
       }
       hours += floorHours(f, lvl);
       for (const h of b.fallen) { const p = crew.find((x) => x.hero === h); if (p) fallen.push(p); }
+      if (b.fallen.length) stat(`died on floor ${f}`);
       if (b.phase === 'lost') { fallen.push(...crew.filter((p) => !fallen.includes(p))); crew = []; break; }
       crew = crew.filter((p) => !fallen.includes(p));
       const stalled = !fled && b.phase === 'player';
       if (fled || stalled) {
         // Running hurt usually works; walking out of a quiet floor always does. Either way, today's finds fade.
-        if (fled && this.rng.chance(0.05)) { const p = this.rng.pick(crew); fallen.push(p); crew = crew.filter((x) => x !== p); }
+        if (fled && this.rng.chance(fleeRisk(fledAt))) { const p = this.rng.pick(crew); fallen.push(p); crew = crew.filter((x) => x !== p); stat('fleeDeath'); }
         fade();
+        why = fled ? `ran from floor ${f} hurt and lost the day's finds` : `gave up on a dragging floor ${f}`;
+        stat(fled ? 'fled' : 'stalled');
         floors = 0;
         break;
       }
@@ -1661,8 +1728,14 @@ export class World {
       floors = f;
       carry = new Map();
       for (const u of b.livingHeroes()) { const p = crew.find((x) => x.hero === b.heroOf(u)); if (p) carry.set(p, { hp: u.hp, mp: u.mp }); }
-      if (fallen.length) break;
-      if (b.livingHeroes().some((u) => u.hp < u.maxHp * (0.4 + (1 - crew[u.heroIdx!]?.personality.courage) * 0.2))) break;
+      if (fallen.length) { why = 'came home after losing a companion'; break; }
+      if (f >= comfort) { why = planWhy ?? `stopped at floor ${f}, as far as they trust their gear`; stat('comfort'); break; }
+      // At the stairs: go home with what they have, or risk the next floor? The careful usually take what they have.
+      const low = b.livingHeroes().reduce((m, u) => Math.min(m, u.hp / u.maxHp), 1);
+      const needHp = most === 'careful' ? 0.65 : most === 'calculated' ? 0.5 : 0.3;
+      const homeChance = (most === 'careful' ? 0.35 : most === 'calculated' ? 0.15 : 0) * (f + 1 >= comfort ? 1.5 : 1);
+      if (low < needHp) { why = `went home from the stairs after floor ${f}, too hurt to go on`; stat('stairs'); break; }
+      if (this.rng.chance(homeChance)) { why = `went home from the stairs after floor ${f} with what they had`; stat('stairs'); break; }
     }
     for (const p of group) if (!fallen.includes(p)) p.age += (hours - OUTSIDE_HOURS) / 24;
     for (const p of fallen) this.onFall(p);
@@ -1683,7 +1756,8 @@ export class World {
       p.mood = Math.max(0, p.mood - (floors > 0 ? 2 : 0));
     }
     const who = group.length > 1 ? `${names(group)} climbed together` : `${names(group)} climbed`;
-    let text = floors ? `${who} to floor ${floors} and deposited ${deposited} Value.` : `${group.length > 1 ? `${names(group)} turned` : `${names(group)} turned`} back early today.`;
+    let text = floors ? `${who} to floor ${floors} and deposited ${deposited} Value.` : `${names(group)} came back empty-handed today.`;
+    if (why) text += ` (${names(group)} ${why}.)`;
     if (fallen.length) text += ` ${names(fallen)} did not come back.`;
     return { who: lead.id, with: others, floors, deposited, fell: fallen.includes(lead), text };
   }
