@@ -18,6 +18,8 @@ import { LARKSPAN, makeLarkspanPeople } from './larkspan';
 import { adjustFeeling, DAYS_PER_YEAR, feeling, isAdult, partnerOf, randomPersonality, rollProficiency, years } from './people';
 import type { Assignment, Gender, Person } from './people';
 import { helpReveal, talk } from './talk';
+import { buildTownMap, nightGround } from './townmap';
+import type { NightGround, TownMap } from './townmap';
 
 export const SAVE_VERSION = 2;
 export const DAY_START = 6 * 60;
@@ -1203,6 +1205,16 @@ export class World {
     return t.beasts ? `${n} corruption beasts and river tuskers` : `${n} corruption beasts`;
   }
 
+  /** The town on its map: walls, buildings, homes, the river and the road from the Spire. */
+  townMap(): TownMap {
+    return buildTownMap({ buildings: this.town.buildings.map((b) => b.defId), level: this.town.level, people: this.living().length });
+  }
+
+  /** The ground at the east gate where tonight's fight happens. */
+  private nightGround(seed: number): NightGround {
+    return nightGround(this.townMap(), (seed ^ 0x9e3779b9) >>> 0, this.slimeFromTown(), this.slimeDepthAtTown());
+  }
+
   /** Stand watch tonight instead of sleeping. Returns the fight if something comes. */
   standWatch(): Battle | null {
     if (this.phase !== 'town' || this.climbedToday) throw new Error('Only on a day you skipped the tower.');
@@ -1220,8 +1232,9 @@ export class World {
     this.watching = true;
     this.phase = 'tower';
     this.party = crew.map((p) => p.id);
-    this.battle = new Battle(crew.map((p) => p.hero!), threat.floor, (this.seed ^ Math.imul(this.day, 0x27d4eb2d) ^ this.rng.int(0, 0xffff)) >>> 0, {
-      guard: { enemies: threat.enemies }, difficulty: threat.difficulty ?? NIGHT_DIFFICULTY, heroes: crew.map((p) => ({ bonus: this.tripBonus(p) })), trip: this.trip, aura: this.townAura(),
+    const seed = (this.seed ^ Math.imul(this.day, 0x27d4eb2d) ^ this.rng.int(0, 0xffff)) >>> 0;
+    this.battle = new Battle(crew.map((p) => p.hero!), threat.floor, seed, {
+      guard: { enemies: threat.enemies, ground: this.nightGround(seed) }, difficulty: threat.difficulty ?? NIGHT_DIFFICULTY, heroes: crew.map((p) => ({ bonus: this.tripBonus(p) })), trip: this.trip, aura: this.townAura(),
     });
     if (threat.wave) this.battle.log.push({ kind: 'info', text: `It's a wave from ${this.corrupt.name}!${threat.thinned ? ` The palisade guards cut down ${threat.thinned} first.` : ''}` });
     return this.battle;
@@ -1242,8 +1255,9 @@ export class World {
 
   /** NPC guards fight off-screen with the same rules as climbs. Returns whether they held. */
   private npcDefend(guards: Person[], threat: Threat): { held: boolean; lines: string[] } {
-    const b = new Battle(guards.map((p) => p.hero!), threat.floor, (this.seed ^ Math.imul(this.day, 0x165667b1) ^ this.rng.int(0, 0xffff)) >>> 0, {
-      guard: { enemies: threat.enemies }, difficulty: threat.difficulty ?? NIGHT_DIFFICULTY, heroes: guards.map((p) => ({ bonus: trainingBonus(p) })), aura: this.townAura(),
+    const seed = (this.seed ^ Math.imul(this.day, 0x165667b1) ^ this.rng.int(0, 0xffff)) >>> 0;
+    const b = new Battle(guards.map((p) => p.hero!), threat.floor, seed, {
+      guard: { enemies: threat.enemies, ground: this.nightGround(seed) }, difficulty: threat.difficulty ?? NIGHT_DIFFICULTY, heroes: guards.map((p) => ({ bonus: trainingBonus(p) })), aura: this.townAura(),
     });
     let fled = false;
     for (let t = 0; t < 60 && b.phase === 'player'; t++) {
