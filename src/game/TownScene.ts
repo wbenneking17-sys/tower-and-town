@@ -257,7 +257,7 @@ export class TownScene extends Phaser.Scene {
     g.fillStyle(0x8a8a90, 1).fillCircle(fx, fy, fr);
     g.fillStyle(0x6fa8dc, 1).fillCircle(fx, fy, fr * 0.75);
     g.fillStyle(0xbfe0ff, 0.7).fillCircle(fx, fy, fr * (0.2 + Math.min(0.4, w.town.reserve / 4000)));
-    this.label(fx + fr + 26, fy, 'Fountain', '#e2e8f0', 10, true);
+    this.label(fx, fy - fr - 8, 'Fountain', '#e2e8f0', 10, true);
     this.hits.push({ r: { x: fx - fr, y: fy - fr, w: fr * 2, h: fr * 2 }, kind: 'building', id: '__fountain', label: `The fountain: ${w.town.reserve} Value` });
 
     // people
@@ -303,7 +303,7 @@ export class TownScene extends Phaser.Scene {
         const a = slimeCover(m, x, y, fromTown, depth);
         if (a <= 0) continue;
         const X = this.px(x) + ts / 2, Y = this.py(y) + ts / 2;
-        g.fillStyle(0x8a3fb5, a).fillCircle(X + (jit(x, y, 5) - 0.5) * ts * 0.4, Y + (jit(x, y, 6) - 0.5) * ts * 0.4, ts * (0.5 + jit(x, y, 7) * 0.3));
+        g.fillStyle(0x8a3fb5, a).fillCircle(X + (jit(x, y, 5) - 0.5) * ts * 0.4, Y + (jit(x, y, 6) - 0.5) * ts * 0.4, ts * (0.35 + jit(x, y, 7) * 0.25));
         if (jit(x, y, 8) < 0.3) g.fillStyle(0x6a2a8a, a).fillCircle(X, Y, ts * 0.2);
       }
     }

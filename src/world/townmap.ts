@@ -235,7 +235,8 @@ export function slimeCover(m: TownMap, x: number, y: number, fromTown: number, d
   }
   // tiles out from the wall; the east, where the Spire road comes in, counts as nearer
   const d = Math.max(r.x0 - x, x - r.x1, r.y0 - y, y - r.y1, 0) * (x > r.x1 ? 1.35 : 1);
-  const front = fromTown * 1.4 + noise * 0.6;
+  // An hour of road shows as about three tiles of land: at the doorstep it covers the outer fields, not all of them.
+  const front = fromTown * 3 + noise * 0.8;
   if (d < front) return 0;
-  return Math.min(0.75, 0.3 + (d - front) * 0.2 + (fromTown <= 0 ? 0.15 : 0));
+  return Math.min(0.55, 0.2 + (d - front) * 0.1 + (fromTown <= 0 ? 0.15 : 0));
 }
