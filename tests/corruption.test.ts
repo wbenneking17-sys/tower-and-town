@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { World, WAVE_LEVEL, auraFor, cleanseNeed, towerStage } from '../src/world/world';
+import { World, WAVE_LEVEL, auraFor, towerStage } from '../src/world/world';
 import { generateItem } from '../src/core/items';
 import { Rng } from '../src/core/rng';
 
@@ -85,12 +85,13 @@ describe('corruption', () => {
     killAll(w);
     w.exitTower();
     expect(w.corrupt.age).toBe(20);
-    expect(w.corrupt.exposedUntil).toBe(w.day + 3);
-    const it = generateItem(5, new Rng(3)); it.value = cleanseNeed(w.corrupt.age);
+    expect(w.corrupt.exposedUntil).toBe(w.day);
+    const it = generateItem(5, new Rng(3)); it.value = 13;
     w.playerHero().inventory.push(it);
     w.depositCorrupt([it.id]);
     expect(w.corrupt.cleansed).toBe(true);
     expect(w.canRaid().ok).toBe(false);
+    expect(w.outposts[0].reserve).toBe(13);
   });
 
   it('the aura drains HP each turn but never kills', () => {

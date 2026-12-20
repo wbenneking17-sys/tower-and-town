@@ -15,8 +15,8 @@ import type { JobId } from './world/jobs';
 import { familyLine } from './world/family';
 import { feeling, feelingWord, isAdult, moodWord, partnerOf, years } from './world/people';
 import type { Assignment, Gender, Person } from './world/people';
-import { BESTIARY, CHEST_SLOTS, TOWER_STAGES, WAVE_LEVEL, cleanseNeed, towerFloor, towerStage, pushRadius, DINNER, MEALS, SOAK_PRICE, SPAR_PRICE, TOWER_CLOSES, World, heroesNeeded, levelThreshold, upkeep, RISK_LABEL, riskStyle } from './world/world';
-import type { MealId } from './world/world';
+import { BESTIARY, CHEST_SLOTS, TOWER_STAGES, WAVE_LEVEL, towerFloor, towerStage, pushRadius, DINNER, MEALS, SOAK_PRICE, SPAR_PRICE, TOWER_CLOSES, World, heroesNeeded, levelThreshold, upkeep, RISK_LABEL, riskStyle } from './world/world';
+import type { MealId, OutTown } from './world/world';
 
 const side = document.getElementById('side')!;
 const screen = document.getElementById('screen')!;
@@ -487,36 +487,46 @@ function renderFallen(): void {
 function corruptionPanel(w: World): HTMLElement {
   const c = w.corrupt;
   const box = el('div', { class: 'card stack tight' }, el('h3', {}, 'Corruption'));
-  if (w.heart) {
-    const h = w.heart;
+  const here = w.playerTown();
+  const heart = w.heartHere();
+  if (heart) {
+    const h = heart;
     const days = Math.max(0, h.due - w.day);
     box.append(el('div', { class: 'warn' }, h.down
       ? `The heart over the fountain is dead. Deposit anything at the fountain by day ${h.due} (${days} day${days === 1 ? '' : 's'} left) to take it back, or the town falls. 100 or more keeps the town fed tomorrow.`
-      : `A corruption heart grows over the fountain! Kill it, then deposit anything, within ${days} day${days === 1 ? '' : 's'}, or ${w.town.name} falls.`));
+      : `A corruption heart grows over the fountain! Kill it, then deposit anything, within ${days} day${days === 1 ? '' : 's'}, or ${w.hereName()} falls.`));
     if (!h.down) {
       const can = w.canAttackHeart();
       box.append(button(can.ok ? 'Attack the heart over the fountain' : can.reason ?? 'Not now', () => { selectedAbility = null; message = ''; tripSummary = []; overlay = null; w.attackHeart(); saveWorld(); render(); }, { cls: 'primary', disabled: !can.ok }));
     }
   }
   if (c.cleansed) {
-    box.append(el('div', { class: 'good' }, `${c.name} is cleansed. Its fountain runs clear. Only the odd stray from farther off comes at night now.`));
+    const out = w.outposts.find((t) => !t.fallen);
+    box.append(el('div', { class: 'good' }, `The last corrupted tower is cleansed${out ? `, and ${out.name} grows around its fountain` : ''}. Only the odd stray comes at night now. ${c.nextSpireDay != null ? 'But corruption never stays gone for long: another tower will take root somewhere in the wilds before long.' : ''}`));
     return box;
   }
   const st = towerStage(c.age);
   box.append(el('div', { class: 'small' }, `${c.name}, ${c.hours} hours' walk away: a ${TOWER_STAGES[st]} corrupted tower. Its troops fight like floor ${towerFloor(c.age)}.`));
-  box.append(slimeRoad(w));
-  box.append(el('div', { class: 'tiny' }, w.town.level < WAVE_LEVEL
+  if (here) {
+    const away = Math.max(0, here.hours - here.slime);
+    box.append(el('div', { class: 'tiny' }, away <= 0 ? `The slime is in the lanes of ${here.name}. Anyone who fights here stands in it.` : `Its slime is ${away.toFixed(1)} hours of road from ${here.name}.${here.level > 0 ? ` The fountain holds it ${(0.75 * here.level).toFixed(2).replace(/\.?0+$/, '')} hours out.` : ' Nothing holds it back.'}`));
+  } else box.append(slimeRoad(w));
+  box.append(el('div', { class: 'tiny' }, here ? 'It sends no waves here yet, only strays at night.' : w.town.level < WAVE_LEVEL
     ? `It ignores a town this small. Only stray corruption beasts reach us at night. From level ${WAVE_LEVEL}, it will send waves.`
     : `It sends waves every week or two, never announced. ${c.lastWaveDay ? `The last came ${w.day - c.lastWaveDay} day${w.day - c.lastWaveDay === 1 ? '' : 's'} ago.` : 'None has come yet.'}${c.stacked ? ` ${c.stacked} got through in a row; the next will be bigger.` : ''}`));
-  if (c.exposedUntil >= w.day) {
-    const need = cleanseNeed(c.age) - c.cleansePaid;
-    const bag = w.playerHero().inventory;
+  if (w.canCleanse()) {
+    const bag = [...w.playerHero().inventory].sort((a, b) => a.value - b.value);
     const v = bag.reduce((n, i) => n + i.value, 0);
-    box.append(el('div', { class: 'notice' }, `Its heart is down until day ${c.exposedUntil}. Deposit ${need} more Value into its fountain to cleanse it for good.`));
-    box.append(button(`Carry your whole bag there (Value ${v})`, () => { const n = w.depositCorrupt(bag.map((i) => i.id)); message = n ? `You pour ${n} Value into the corrupted fountain.` : 'Nothing to deposit.'; saveWorld(); render(); }, { cls: 'small', disabled: !bag.length }));
+    box.append(el('div', { class: 'notice' }, `Its heart is dead and its fountain lies open in front of you. Deposit anything at all to cleanse it for good: a new town will grow there, its fountain starting with exactly what you put in. Leave without depositing and the heart grows back.`));
+    if (bag.length) {
+      box.append(el('div', { class: 'row' },
+        button(`Deposit your cheapest item (${bag[0].name}, ${bag[0].value})`, () => { const n = w.depositCorrupt([bag[0].id]); message = n ? `You drop the ${bag[0].name} into the fountain. It runs clear.` : 'Nothing to deposit.'; saveWorld(); render(); }, { cls: 'small' }),
+        button(`Deposit your whole bag (${v})`, () => { const n = w.depositCorrupt(bag.map((i) => i.id)); message = n ? `You pour ${n} Value into the fountain. It runs clear.` : 'Nothing to deposit.'; saveWorld(); render(); }, { cls: 'small' }),
+      ));
+    } else box.append(el('div', { class: 'warn' }, 'Your bag is empty. Corruption drops nothing, so bring something along to deposit next time.'));
   }
   const can = w.canRaid();
-  box.append(button(can.ok ? `Raid ${c.name}` : can.reason ?? 'Not now', () => { selectedAbility = null; message = ''; tripSummary = []; overlay = null; w.startRaid(); saveWorld(); render(); }, { cls: 'small', disabled: !can.ok, title: 'A day trip with your party. Fight through the outskirts, then push on to the heart. The slime there drains HP every turn, harder where it is thick. Corruption drops nothing.' }));
+  box.append(button(can.ok ? `Raid ${c.name}` : can.reason ?? 'Not now', () => { selectedAbility = null; message = ''; tripSummary = []; overlay = null; w.startRaid(); saveWorld(); render(); }, { cls: 'small', disabled: !can.ok, title: 'A day trip with your party. Fight through the outskirts, then push on to the heart. The slime there drains HP every turn, harder where it is thick. Corruption drops nothing, so carry something to deposit: once the heart is dead, anything in its fountain cleanses it and founds a new town.' }));
   return box;
 }
 
@@ -755,7 +765,7 @@ function renderGear(): void {
       ),
       el('div', { class: 'stack' },
         el('div', { class: 'card' }, el('h3', {}, 'Equipped'), equipList),
-        w.hasBuilding('armory') ? chestCard(w, hero, sel) : '',
+        w.hasBuilding('armory') && !w.playerTown() ? chestCard(w, hero, sel) : '',
         el('div', { class: 'card' }, el('h3', {}, `${CLASSES[hero.classId].name}, level ${heroLevel(hero)}`), statBlock(totalStats(hero))),
       ),
     ),
@@ -821,8 +831,10 @@ function renderTownSide(): void {
   const next = levelThreshold(L + 1);
   const floor = levelThreshold(L);
   const parts: Array<Node | string> = [];
+  const out = w.playerTown();
 
-  parts.push(el('div', { class: 'stack tight' },
+  if (out) parts.push(outpostHeader(w, out));
+  else parts.push(el('div', { class: 'stack tight' },
     el('div', { class: 'row spread' },
       el('h2', {}, `${w.town.name} · level ${L}`),
       el('span', { class: 'pill' }, `Day ${w.day} · ${w.clock()}`),
@@ -856,14 +868,17 @@ function renderTownSide(): void {
   if (selected?.kind === 'person') {
     const p = w.people.find((x) => x.id === selected!.id);
     if (p && !p.gone) parts.push(personPanel(w, p));
-  } else if (selected?.kind === 'building' && w.hasBuilding(selected.id)) {
+  } else if (selected?.kind === 'building' && !out && w.hasBuilding(selected.id)) {
     parts.push(buildingPanel(w, selected.id));
+  } else if (selected?.kind === 'building' && out) {
+    parts.push(el('div', { class: 'tiny' }, selected.id === '__fountain' ? `The fountain of ${out.name}: ${out.reserve} Value.` : `${buildingDef(selected.id)?.name ?? 'A building'} stands empty for now: nobody works here yet.`));
   } else {
     parts.push(el('div', { class: 'tiny' }, 'Click a person on the map to talk to them, or a building to see who works there.'));
   }
 
   parts.push(corruptionPanel(w));
   parts.push(todayPanel(w));
+  if (w.outposts.length) parts.push(townsCard(w));
 
   parts.push(el('div', { style: 'margin-top:auto' },
     button(confirmNewGame ? 'Click again to erase this world' : 'New game', () => {
@@ -1101,12 +1116,64 @@ function services(w: World, defId: string): HTMLElement | string {
   return box;
 }
 
+/** The top of the side panel in a town grown from a cleansed tower. */
+function outpostHeader(w: World, t: OutTown): HTMLElement {
+  const L = t.level;
+  const next = levelThreshold(L + 1);
+  const floor = levelThreshold(L);
+  const dues = upkeep(L);
+  const folk = w.residents(t.id).filter((p) => !p.isPlayer);
+  const heroes = folk.filter((p) => p.role === 'hero');
+  return el('div', { class: 'stack tight' },
+    el('div', { class: 'row spread' }, el('h2', {}, `${t.name} · level ${L}`), el('span', { class: 'pill' }, `Day ${w.day} · ${w.clock()}`)),
+    el('div', { class: 'small' }, `Fountain ${t.reserve} Value · upkeep ${dues} a night`),
+    bar('gold', Math.max(0, t.reserve - floor), Math.max(1, next - floor)),
+    el('div', { class: 'tiny' }, `${L === 0 ? 'The fountain is empty: deposit anything to bring it back to level 1.' : `Level ${L + 1} at ${next} Value.`} Its own fountain, its own level and upkeep: Value can't be moved between towns, but your bag comes with you. ${folk.length ? `${folk.length} live here, ${heroes.length} of them heroes.` : 'Nobody lives here yet.'}`),
+    L > 0 && t.reserve - dues < floor ? el('div', { class: 'warn' }, L === 1 ? `Tonight's upkeep empties the fountain. Deposit before night or ${t.name} falls to level 0.` : `Tonight's upkeep takes the fountain below ${floor}. Deposit before night or it drops to level ${L - 1}.`) : '',
+    !heroes.length ? el('div', { class: 'tiny' }, 'No hero lives here to guard it. While you are here and stay out of the tower, nothing dares come in at night.') : '',
+  );
+}
+
+/** Your towns: travel between them, and townsfolk asking to move. */
+function townsCard(w: World): HTMLElement {
+  const box = el('div', { class: 'card stack tight' }, el('h3', {}, 'Your towns'));
+  const here = w.player().townId ?? null;
+  const can = w.canTravel();
+  const row = (name: string, id: string | null, line: string) => el('div', { class: 'stack tight' },
+    el('div', { class: 'small' }, el('b', {}, name), id === here ? ' (you are here)' : '', ` · ${line}`),
+    id !== here ? button(can.ok ? `Travel to ${name} (takes the day)` : can.reason ?? 'Not now', () => { w.travelTo(id); selected = null; overlay = null; message = ''; tripSummary = []; saveWorld(); render(); }, { cls: 'small', disabled: !can.ok }) : '');
+  box.append(row(w.town.name, null, `level ${w.town.level}, fountain ${w.town.reserve}, ${w.living().filter((p) => !p.isPlayer).length} people`));
+  for (const t of w.outposts) {
+    if (t.fallen) { box.append(el('div', { class: 'tiny warn' }, `${t.name} fell to the corruption.`)); continue; }
+    const n = w.residents(t.id).filter((p) => !p.isPlayer).length;
+    box.append(row(t.name, t.id, `level ${t.level}, fountain ${t.reserve}, ${n ? `${n} people` : 'empty'}${t.heart ? ', a heart grows over its fountain!' : ''}`));
+    if (t.id !== here && t.news?.length) box.append(el('div', { class: 'tiny' }, 'Last night there: ' + t.news.join(' ')));
+  }
+  if (w.settlerOffers.length) {
+    box.append(el('div', { class: 'small' }, 'Asking to move:'));
+    for (const o of w.settlerOffers) {
+      const p = w.person(o.personId);
+      const fam = w.household(p).slice(1);
+      const t = w.outposts.find((x) => x.id === o.townId);
+      if (!t) continue;
+      box.append(el('div', { class: 'stack tight' },
+        el('div', { class: 'tiny' }, `${p.name}${p.role === 'hero' ? ' (a hero)' : p.job ? `, ${p.job}` : ''}${fam.length ? `, with ${fam.map(first).join(' and ')}` : ''}, wants to move to ${t.name}. They will leave ${w.town.name}. Offer stands until day ${o.until}.`),
+        el('div', { class: 'row' },
+          button('Let them go', () => { message = w.acceptSettler(p.id); saveWorld(); render(); }, { cls: 'small' }),
+          button('Ask them to stay', () => { w.declineSettler(p.id); saveWorld(); render(); }, { cls: 'small' }),
+        )));
+    }
+  }
+  return box;
+}
+
 function todayPanel(w: World): HTMLElement {
   const box = el('div', { class: 'card stack tight' });
   box.append(el('h3', {}, 'Today'));
   const party = w.partyPeople();
+  const out = w.playerTown();
   // breakfast
-  if (w.hasBuilding('inn') && !w.climbedToday) {
+  if (!out && w.hasBuilding('inn') && !w.climbedToday) {
     if (w.ateToday) {
       const rb = w.restBonus();
       box.append(el('div', { class: 'good' }, `Ate the ${MEALS[w.ateToday].name.toLowerCase()}: +${rb.hp} HP, +${rb.mp} MP, +${rb.def} Def until you leave the tower.`));
@@ -1120,7 +1187,7 @@ function todayPanel(w: World): HTMLElement {
     }
   }
   // a travelling trader
-  if (w.trader) {
+  if (w.trader && !out) {
     const t = w.trader;
     const price = w.traderPrice(t);
     box.append(el('div', { class: 'notice' }, 'A trader off the ferry is selling: ', itemRow(t, w.playerHero(), `Buy ${price}c`, () => { const r = w.buy(t.id, 'trader'); message = r.ok ? `You buy the ${t.name}.` : r.reason ?? ''; saveWorld(); render(); }, { disabled: w.player().coins < price })));
@@ -1143,10 +1210,13 @@ function todayPanel(w: World): HTMLElement {
   // the night watch
   w.pickGuardDuty();
   const guards = w.guards().filter((p) => !w.party.includes(p.id));
-  box.append(guards.length
+  if (out) {
+    const hs = w.residents(out.id).filter((p) => p.role === 'hero' && !p.isPlayer && p.assignment === 'guard');
+    box.append(el('div', { class: 'small' }, hs.length ? `On guard tonight: ${hs.map(first).join(' and ')}.` : w.climbedToday ? `No hero is on guard in ${out.name} tonight.` : `You are here: if you stay out of the tower today, nothing dares come in tonight.`));
+  } else box.append(guards.length
     ? el('div', { class: 'small' }, `On guard tonight: ${guards.map(first).join(' and ')}.`)
     : el('div', { class: 'warn' }, `No hero is on guard tonight${w.nightsUnguarded ? ` (${w.nightsUnguarded} night${w.nightsUnguarded === 1 ? '' : 's'} in a row)` : ''}. Things leak out of the tower at night.`));
-  if (!w.climbedToday) {
+  if (!w.climbedToday && !out) {
     box.append(button('Stand watch tonight', () => {
       selectedAbility = null;
       message = '';
@@ -1158,7 +1228,7 @@ function todayPanel(w: World): HTMLElement {
     }, { cls: 'small', title: 'Skip sleep and guard the palisade yourself. If something comes, you fight it. Only on a day you did not climb.' }));
   }
   // heroes
-  const others = w.heroes().filter((p) => !p.isPlayer);
+  const others = (out ? w.residents(out.id).filter((p) => p.role === 'hero') : w.heroes()).filter((p) => !p.isPlayer);
   if (others.length) {
     box.append(el('div', { class: 'tiny' }, 'Heroes: ', ...others.map((p) => {
       const a = el('a', { class: 'plink', href: '#' }, `${first(p)} (${p.hero ? heroLevel(p.hero) : 1}, ${w.party.includes(p.id) ? 'with you' : p.assignment})`);
@@ -1171,7 +1241,8 @@ function todayPanel(w: World): HTMLElement {
   }
   if (message) box.append(el('div', { class: 'note' }, message));
   // sleep
-  box.append(button(w.time >= DINNER ? `Sleep (upkeep ${upkeep(w.town.level)})` : `Skip to dinner and sleep (upkeep ${upkeep(w.town.level)})`, () => {
+  const dues = upkeep(out ? out.level : w.town.level);
+  box.append(button(w.time >= DINNER ? `Sleep (upkeep ${dues})` : `Skip to dinner and sleep (upkeep ${dues})`, () => {
     w.endDay();
     overlay = 'report';
     selected = selected?.kind === 'building' ? selected : null;
@@ -1182,7 +1253,7 @@ function todayPanel(w: World): HTMLElement {
     render();
   }, { cls: 'small' }));
   // around town
-  const recent = w.moments.filter((m) => m.day >= w.day - 1).slice(-6).reverse();
+  const recent = out ? [] : w.moments.filter((m) => m.day >= w.day - 1).slice(-6).reverse();
   if (recent.length) {
     box.append(el('h3', { style: 'margin-top:6px' }, 'Around town'));
     for (const m of recent) box.append(el('div', { class: `tiny${m.big ? ' good' : ''}` }, `${m.day === w.day ? '' : 'Yesterday '}${fmtTime(m.time)}: ${m.text}`));

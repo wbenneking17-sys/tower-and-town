@@ -54,6 +54,8 @@ export interface Person {
   injuredDays?: number;
   /** The player set this hero's assignment (NPC heroes then won't pick guard duty on their own). */
   assignmentSet?: boolean;
+  /** The town they live in, when it isn't the first one. */
+  townId?: string;
   /** The married couple the tower sent this child to. */
   parents?: string[];
   /** The couple who took this child in after both parents were lost. */

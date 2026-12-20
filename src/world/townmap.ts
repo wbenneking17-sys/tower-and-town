@@ -43,6 +43,8 @@ export interface TownShape {
   level: number;
   /** People living in town; homes are added as it grows. */
   people: number;
+  /** Hill country: no river. */
+  hill?: boolean;
 }
 
 export const MAP_W = 30;
@@ -102,18 +104,18 @@ export function buildTownMap(shape: TownShape): TownMap {
   ];
   for (const item of want) {
     for (;;) {
-      const m = lay(shape.level, step, plots, homes);
+      const m = lay(shape.level, step, plots, homes, shape.hill);
       const r = placeIn(m, item.id);
       if (r) { if (item.home) homes.push(r); else plots.set(item.id, r); break; }
       if (step >= MAX_STEP) break; // no room left even at the widest walls
       step++;
     }
   }
-  return lay(shape.level, step, plots, homes);
+  return lay(shape.level, step, plots, homes, shape.hill);
 }
 
 /** The land at a ring size with these plots already standing. */
-function lay(level: number, step: number, plots: Map<string, Rect>, homes: Rect[]): TownMap {
+function lay(level: number, step: number, plots: Map<string, Rect>, homes: Rect[], hill = false): TownMap {
   const ring = ringAt(step);
   const tiles: Ground[] = new Array(MAP_W * MAP_H);
   const at = (x: number, y: number) => y * MAP_W + x;
@@ -134,7 +136,7 @@ function lay(level: number, step: number, plots: Map<string, Rect>, homes: Rect[
   fill(tower, 'tower');
   fill(fountain, 'fountain');
   // the river, under the north and south walls, crossed by a bridge on the road
-  for (let y = 0; y < MAP_H; y++) tiles[at(RIVER_X, y)] = y === roadY ? 'bridge' : 'river';
+  if (!hill) for (let y = 0; y < MAP_H; y++) tiles[at(RIVER_X, y)] = y === roadY ? 'bridge' : 'river';
   // the walls, timber at first and stone from level 5, with gates where the roads come through
   const wall: Ground = level >= 5 ? 'stone' : 'wall';
   for (let x = ring.x0; x <= ring.x1; x++) { tiles[at(x, ring.y0)] = wall; tiles[at(x, ring.y1)] = wall; }
@@ -142,8 +144,7 @@ function lay(level: number, step: number, plots: Map<string, Rect>, homes: Rect[
   for (const dy of [-1, 0, 1]) tiles[at(ring.x1, roadY + dy)] = 'gate';
   tiles[at(ring.x0, roadY)] = 'gate';
   tiles[at(CENTER.x, ring.y1)] = 'gate';
-  tiles[at(RIVER_X, ring.y0)] = 'river';
-  tiles[at(RIVER_X, ring.y1)] = 'river';
+  if (!hill) { tiles[at(RIVER_X, ring.y0)] = 'river'; tiles[at(RIVER_X, ring.y1)] = 'river'; }
   for (const g of gapTiles(ring, level)) tiles[at(g.x, g.y)] = 'gap';
   // a strip of open ground inside the east wall, where the guards form up
   for (let y = ring.y0 + 1; y < ring.y1; y++) for (let x = ring.x1 - YARD_W; x < ring.x1; x++) if (tiles[at(x, y)] === 'grass') tiles[at(x, y)] = 'yard';
@@ -151,7 +152,7 @@ function lay(level: number, step: number, plots: Map<string, Rect>, homes: Rect[
   for (let x = tower.x; x < tower.x + tower.w; x++) if (tiles[at(x, tower.y - 1)] === 'grass') tiles[at(x, tower.y - 1)] = 'yard';
   for (const [id, r] of plots) if (id !== 'eelWeirs') fill(r, 'building');
   for (const r of homes) fill(r, 'home');
-  return { w: MAP_W, h: MAP_H, ringStep: step, ring, tiles, plots: new Map(plots), homes: [...homes], tower, fountain, plaza, roadY, riverX: RIVER_X };
+  return { w: MAP_W, h: MAP_H, ringStep: step, ring, tiles, plots: new Map(plots), homes: [...homes], tower, fountain, plaza, roadY, riverX: hill ? -999 : RIVER_X };
 }
 
 /** The best free plot for a building in this town, or null if none fits inside the walls. */

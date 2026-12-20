@@ -24,12 +24,13 @@ const COLORS: Record<string, number> = {
 const MARGIN = 3;
 
 /** Where a person is at this hour: at work, at the inn for supper, at home, or in the tower. */
-export function whereIs(p: Person, w: World): string | null {
+export function whereIs(p: Person, w: World, here?: string[]): string | null {
+  const has = (id: string) => (here ? here.includes(id) : w.hasBuilding(id));
   const t = w.time;
   if (p.role === 'hero' && w.climbedToday && t < DINNER && (w.party.includes(p.id) || p.assignment === 'climb')) return null;
   if (p.role === 'hero' && p.assignment === 'climb' && !w.npcClimbsDone && t >= 9 * 60 && t < DINNER && !p.isPlayer) return null;
-  if (t >= DINNER && t < 21 * 60 && w.hasBuilding('inn')) return 'inn';
-  if (t >= 7 * 60 && t < 17 * 60 && p.workplace && w.hasBuilding(p.workplace)) return p.workplace;
+  if (t >= DINNER && t < 21 * 60 && has('inn')) return 'inn';
+  if (t >= 7 * 60 && t < 17 * 60 && p.workplace && has(p.workplace)) return p.workplace;
   if (p.role === 'hero' || p.role === 'bygone') return t < DINNER ? 'fountain' : 'houses';
   if (!p.job) return 'fountain';
   return 'houses';
@@ -105,13 +106,14 @@ export class TownScene extends Phaser.Scene {
     const w = this.hooks.getWorld();
     if (!w) return;
     const night = w.time >= 20 * 60 || w.time < 6 * 60;
-    const m = w.townMap();
+    const v = w.view();
+    const m = v.map;
     this.frame(m);
     const ts = this.ts;
-    const level = w.town.level;
+    const level = v.level;
 
-    // the land
-    g.fillStyle(night ? 0x1b2a22 : 0x2f4a36, 1).fillRect(0, 0, VIEW_W, VIEW_H);
+    // the land: river meadows at home, dry golden hill country at the new town
+    g.fillStyle(night ? (v.hill ? 0x26281c : 0x1b2a22) : (v.hill ? 0x55603a : 0x2f4a36), 1).fillRect(0, 0, VIEW_W, VIEW_H);
     const x0 = Math.floor(-this.ox / ts) - 1, x1 = Math.ceil((VIEW_W - this.ox) / ts) + 1;
     const y0 = Math.floor(-this.oy / ts) - 1, y1 = Math.ceil((VIEW_H - this.oy) / ts) + 1;
     const groundAt = (x: number, y: number): Ground => (x >= 0 && y >= 0 && x < m.w && y < m.h ? m.tiles[y * m.w + x] : y === m.roadY ? 'road' : x === m.riverX ? 'river' : 'grass');
@@ -120,8 +122,9 @@ export class TownScene extends Phaser.Scene {
     for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
       const k = groundAt(x, y);
       const X = this.px(x), Y = this.py(y);
-      if (inside(x, y)) g.fillStyle(night ? 0x22301f : 0x3a5236, 1).fillRect(X, Y, ts + 0.5, ts + 0.5);
-      else if (jit(x, y) < 0.3) g.fillStyle(0x3a5a40, 0.35).fillCircle(X + ts * jit(x, y, 1), Y + ts * jit(x, y, 2), ts * 0.25);
+      if (inside(x, y)) g.fillStyle(night ? (v.hill ? 0x2c2e20 : 0x22301f) : (v.hill ? 0x646a40 : 0x3a5236), 1).fillRect(X, Y, ts + 0.5, ts + 0.5);
+      else if (v.hill && jit(x, y, 9) < 0.06) g.fillStyle(0x7a7450, 0.45).fillEllipse(X + ts / 2, Y + ts / 2, ts * 2.6, ts * 1.4);
+      else if (jit(x, y) < 0.3) g.fillStyle(v.hill ? 0x6e7044 : 0x3a5a40, 0.35).fillCircle(X + ts * jit(x, y, 1), Y + ts * jit(x, y, 2), ts * 0.25);
       if (k === 'road' || k === 'gate') {
         if (y === m.roadY) g.fillStyle(pathColor, 1).fillRect(X, Y + ts * 0.22, ts + 0.5, ts * 0.56);
         else g.fillStyle(pathColor, 1).fillRect(X + ts * 0.22, Y, ts * 0.56, ts + 0.5);
@@ -193,7 +196,7 @@ export class TownScene extends Phaser.Scene {
     }
 
     // buildings
-    for (const b of w.town.buildings) {
+    for (const b of v.buildings) {
       const r = m.plots.get(b.defId);
       if (!r) continue;
       const X = this.px(r.x), Y = this.py(r.y), W = r.w * ts, H = r.h * ts;
@@ -237,7 +240,7 @@ export class TownScene extends Phaser.Scene {
         if (b.defId === 'inn') g.fillStyle(0xffd070, night ? 1 : 0.6).fillCircle(X + W - pad - 4, Y + H * 0.5, 4);
       }
       if (sel?.kind === 'building' && sel.id === b.defId) g.lineStyle(3, 0xfff3d0, 1).strokeRect(X, Y, W, H);
-      const short = buildingDef(b.defId).name.replace(/ \(.*\)/, '').replace('The ', '').replace(' and training yard', '').replace(/'s .*/, '').replace(' square', '');
+      const short = (v.hill && b.defId === 'inn' ? 'The Bracken Cup (inn)' : buildingDef(b.defId).name).replace(/ \(.*\)/, '').replace('The ', '').replace(' and training yard', '').replace(/'s .*/, '').replace(' square', '');
       this.label(X + W / 2, b.defId === 'eelWeirs' ? Y - 6 : Y + H - Math.min(9, ts * 0.22), short, '#f0ead8', ts < 34 ? 9 : 10, true);
       this.hits.push({ r: { x: X, y: Y, w: W, h: H }, kind: 'building', id: b.defId, label: `${buildingDef(b.defId).name}, level ${b.level} (${fanciness(b)})` });
     }
@@ -256,15 +259,15 @@ export class TownScene extends Phaser.Scene {
     const fr = ts * 0.55;
     g.fillStyle(0x8a8a90, 1).fillCircle(fx, fy, fr);
     g.fillStyle(0x6fa8dc, 1).fillCircle(fx, fy, fr * 0.75);
-    g.fillStyle(0xbfe0ff, 0.7).fillCircle(fx, fy, fr * (0.2 + Math.min(0.4, w.town.reserve / 4000)));
+    g.fillStyle(0xbfe0ff, 0.7).fillCircle(fx, fy, fr * (0.2 + Math.min(0.4, v.reserve / 4000)));
     this.label(fx, fy - fr - 8, 'Fountain', '#e2e8f0', 10, true);
-    this.hits.push({ r: { x: fx - fr, y: fy - fr, w: fr * 2, h: fr * 2 }, kind: 'building', id: '__fountain', label: `The fountain: ${w.town.reserve} Value` });
+    this.hits.push({ r: { x: fx - fr, y: fy - fr, w: fr * 2, h: fr * 2 }, kind: 'building', id: '__fountain', label: `The fountain: ${v.reserve} Value` });
 
     // people
     const groups = new Map<string, Person[]>();
-    for (const p of w.living()) {
+    for (const p of v.people) {
       if (p.isPlayer) continue;
-      const at = whereIs(p, w);
+      const at = whereIs(p, w, v.buildings.map((b) => b.defId));
       if (!at) continue;
       groups.set(at, [...(groups.get(at) ?? []), p]);
     }
@@ -297,7 +300,7 @@ export class TownScene extends Phaser.Scene {
     }
 
     // the corruption's purple slime, creeping in from the edges of the land, soonest along the Spire road
-    const fromTown = w.slimeFromTown(), depth = w.slimeDepthAtTown();
+    const fromTown = v.fromTown, depth = v.depth;
     if (fromTown <= 2.2) {
       for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
         const a = slimeCover(m, x, y, fromTown, depth);

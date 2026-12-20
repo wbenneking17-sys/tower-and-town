@@ -108,6 +108,10 @@ export interface CorruptTower {
   slime?: number;
   /** The slime band the town last saw, for morning notices. */
   slimeBand?: SlimeBand;
+  /** After a cleansing: the day a new corrupted tower takes root. */
+  nextSpireDay?: number | null;
+  /** How many corrupted towers have been cleansed. */
+  cleansedCount?: number;
 }
 
 /** How close the slime is to town. */
@@ -136,6 +140,47 @@ export function slimeBandFor(hoursFromTown: number): SlimeBand {
   return hoursFromTown <= 0 ? 'inTown' : hoursFromTown <= 1 ? 'doorstep' : hoursFromTown <= 2 ? 'horizon' : 'far';
 }
 
+/** A town grown from a cleansed corrupted tower. It works by the same fountain rules as the first. */
+export interface OutTown {
+  id: string;
+  name: string;
+  level: number;
+  reserve: number;
+  lifetimeDeposits: number;
+  buildings: Array<Building & { addedAt: number }>;
+  peak: number;
+  founded: number;
+  /** Hours of road to the current corrupted tower. */
+  hours: number;
+  /** How far the slime has come along its road, in hours (0 to hours, more once it is in the streets). */
+  slime: number;
+  slimeBand?: SlimeBand;
+  heart: FountainHeart | null;
+  nightsUnguarded: number;
+  /** The corruption took it; its people fled. */
+  fallen?: boolean;
+  /** What happened there last night. */
+  news?: string[];
+}
+
+/** What the map and side panel need to draw the town you are in. */
+export interface TownView {
+  id: string | null; name: string; level: number; reserve: number; buildings: Array<Building & { addedAt: number }>; people: Person[];
+  fromTown: number; depth: number; hill: boolean; map: TownMap; heart: FountainHeart | null;
+}
+
+/** A townsperson asking to move to another town. */
+export interface SettlerOffer { personId: string; townId: string; until: number }
+
+/** Buildings an outpost has at each level: it starts with houses only. */
+export const OUTPOST_BUILDINGS: Record<number, string[]> = { 1: ['houses'], 2: ['palisade', 'inn'], 3: ['well'], 4: ['market'], 5: ['townHall'] };
+/** Names for towns grown from cleansed towers, in order. */
+const OUTPOST_NAMES = ['Greyfen Rise', 'Cindle Brae', 'Hollin Knap', 'Ashby Tor'];
+/** Names for the corrupted towers that take root after one is cleansed. */
+const NEXT_SPIRES = ['the Ashmoor Spire', 'the Wrythe Spire', 'the Sallow Spire', 'the Morrow Spire'];
+/** Days after a cleansing before a new corrupted tower takes root farther off. */
+export const NEXT_SPIRE_DAYS: [number, number] = [18, 28];
+
 /** A heart grown over the town's own fountain. */
 export interface FountainHeart { due: number; down: boolean; paid: number; need: number }
 
@@ -149,9 +194,6 @@ export function towerFloor(age: number): number {
 }
 /** Corruption ignores towns below this level; from here on, real waves come. */
 export const WAVE_LEVEL = 4;
-export function cleanseNeed(age: number): number {
-  return 1500 + 500 * towerStage(age);
-}
 /** Standing in the slime at the corrupted tower: the heart sits where it is thickest, the outskirts a little out. */
 export function auraFor(slime: number, atHeart: boolean): { drain: number; slow: number } {
   return { drain: slimeDrain(atHeart ? slime + 0.5 : slime - 0.3), slow: 0 };
@@ -383,6 +425,10 @@ export class World {
   watching = false;
   corrupt: CorruptTower = { name: 'the Greyfen Spire', hours: 4, age: 10, lastRaidDay: 0, stacked: 0, nextWaveDay: null, lastWaveDay: null, exposedUntil: 0, cleansePaid: 0, cleansed: false, slime: SLIME_START, slimeBand: 'far' };
   heart: FountainHeart | null = null;
+  /** Towns grown from cleansed corrupted towers. */
+  outposts: OutTown[] = [];
+  /** Townsfolk asking to move to another town. */
+  settlerOffers: SettlerOffer[] = [];
   /** A fight away from the tower floors: raiding the corrupted tower, or the heart over our fountain. */
   raid: 'outskirts' | 'heart' | 'fountainHeart' | null = null;
 
@@ -440,8 +486,31 @@ export class World {
     return h;
   }
 
+  /** The people of the first town (and you, while you are there). */
   living(): Person[] {
+    return this.people.filter((p) => !p.gone && !p.townId);
+  }
+
+  /** Everyone alive, in every town. */
+  allLiving(): Person[] {
     return this.people.filter((p) => !p.gone);
+  }
+
+  /** The people of an outpost. */
+  residents(townId: string): Person[] {
+    return this.people.filter((p) => !p.gone && p.townId === townId);
+  }
+
+  /** The outpost you are in, or null when you are in the first town. */
+  playerTown(): OutTown | null {
+    const id = this.player().townId;
+    return id ? this.outposts.find((t) => t.id === id) ?? null : null;
+  }
+
+  /** The heart over the fountain of the town you are in. */
+  heartHere(): FountainHeart | null {
+    const t = this.playerTown();
+    return t ? t.heart : this.heart;
   }
 
   heroes(): Person[] {
@@ -645,6 +714,7 @@ export class World {
   invite(id: string): { ok: boolean; reason?: string } {
     const p = this.person(id);
     if (p.role !== 'hero' || p.gone || p.isPlayer) return { ok: false, reason: 'Only heroes can enter the tower.' };
+    if ((p.townId ?? null) !== (this.player().townId ?? null)) return { ok: false, reason: `${p.name.split(' ')[0]} lives in another town.` };
     if (this.climbedToday || this.phase !== 'town' || this.time >= TOWER_CLOSES) return { ok: false, reason: 'It is too late to climb today.' };
     if (this.party.includes(id)) return { ok: true };
     if (this.party.length >= 4) return { ok: false, reason: 'A party is at most four.' };
@@ -980,7 +1050,9 @@ export class World {
   }
 
   private floorSeed(floor: number): number {
-    return (this.seed ^ Math.imul(floor, 0x9e3779b1) ^ Math.imul(this.day * 7 + floor, 0x85ebca6b) ^ this.rng.int(0, 0xffff)) >>> 0;
+    const here = this.player().townId;
+    const townHash = here ? Math.imul(here.length * 131 + here.charCodeAt(here.length - 1), 0x27d4eb2f) : 0;
+    return (this.seed ^ townHash ^ Math.imul(floor, 0x9e3779b1) ^ Math.imul(this.day * 7 + floor, 0x85ebca6b) ^ this.rng.int(0, 0xffff)) >>> 0;
   }
 
   private partyLevel(): number {
@@ -1113,7 +1185,7 @@ export class World {
   }
 
   private onPlayerFell(): void {
-    const others = this.heroes().filter((p) => !p.isPlayer);
+    const others = this.allLiving().filter((p) => p.role === 'hero' && !p.isPlayer);
     this.phase = others.length ? 'chooseHero' : 'noHeroes';
   }
 
@@ -1237,6 +1309,20 @@ export class World {
     return buildTownMap({ buildings: this.town.buildings.map((b) => b.defId), level: this.town.level, people: this.living().length });
   }
 
+  /** The town you are standing in, for the map and the side panel. */
+  view(): TownView {
+    const t = this.playerTown();
+    if (!t) {
+      return { id: null, name: this.town.name, level: this.town.level, reserve: this.town.reserve, buildings: this.town.buildings, people: this.living(),
+        fromTown: this.slimeFromTown(), depth: this.slimeDepthAtTown(), hill: false, map: this.townMap(), heart: this.heart };
+    }
+    const people = this.residents(t.id);
+    const map = buildTownMap({ buildings: t.buildings.map((b) => b.defId), level: Math.max(1, t.level), people: people.length, hill: true });
+    const active = !this.corrupt.cleansed;
+    return { id: t.id, name: t.name, level: t.level, reserve: t.reserve, buildings: t.buildings, people,
+      fromTown: active ? Math.max(0, t.hours - t.slime) : 99, depth: active ? Math.max(0, t.slime - t.hours) : 0, hill: true, map, heart: t.heart };
+  }
+
   /** The ground at the east gate where tonight's fight happens. */
   private nightGround(seed: number): NightGround {
     return nightGround(this.townMap(), (seed ^ 0x9e3779b9) >>> 0, this.slimeFromTown(), this.slimeDepthAtTown());
@@ -1245,6 +1331,7 @@ export class World {
   /** Stand watch tonight instead of sleeping. Returns the fight if something comes. */
   standWatch(): Battle | null {
     if (this.phase !== 'town' || this.climbedToday) throw new Error('Only on a day you skipped the tower.');
+    if (this.playerTown()) throw new Error('Your being here keeps this town safe tonight.');
     if (this.time < DINNER) this.spend(DINNER - this.time);
     this.resolveNpcClimbs();
     const threat = this.tonightThreat();
@@ -1281,10 +1368,12 @@ export class World {
   }
 
   /** NPC guards fight off-screen with the same rules as climbs. Returns whether they held. */
-  private npcDefend(guards: Person[], threat: Threat): { held: boolean; lines: string[] } {
+  private npcDefend(guards: Person[], threat: Threat, out?: OutTown): { held: boolean; lines: string[] } {
     const seed = (this.seed ^ Math.imul(this.day, 0x165667b1) ^ this.rng.int(0, 0xffff)) >>> 0;
+    const outDrain = out ? slimeDrain(Math.max(0, out.slime - out.hours)) : 0;
     const b = new Battle(guards.map((p) => p.hero!), threat.floor, seed, {
-      guard: { enemies: threat.enemies, ground: this.nightGround(seed) }, difficulty: threat.difficulty ?? NIGHT_DIFFICULTY, heroes: guards.map((p) => ({ bonus: trainingBonus(p) })), aura: this.townAura(),
+      guard: { enemies: threat.enemies, ground: out ? undefined : this.nightGround(seed) }, difficulty: threat.difficulty ?? NIGHT_DIFFICULTY, heroes: guards.map((p) => ({ bonus: trainingBonus(p) })),
+      aura: out ? (outDrain > 0 ? { drain: outDrain, slow: 0 } : undefined) : this.townAura(),
     });
     let fled = false;
     for (let t = 0; t < 60 && b.phase === 'player'; t++) {
@@ -1298,9 +1387,9 @@ export class World {
     const alive = guards.filter((p) => !fallen.includes(p));
     if (b.phase === 'cleared') {
       for (const p of alive) this.cashIn(p, alive.map((x) => x.id));
-      return { held: true, lines: [`${names} met ${this.threatName(threat)} at the palisade and drove them off.`] };
+      return { held: true, lines: [`${names} met ${this.threatName(threat)} ${out ? 'in the lanes' : 'at the palisade'} and drove them off.`] };
     }
-    if (b.phase === 'lost') return { held: false, lines: [`${names} fell defending the palisade.`] };
+    if (b.phase === 'lost') return { held: false, lines: [`${names} fell defending ${out ? out.name : 'the palisade'}.`] };
     void fled;
     return { held: false, lines: [`${names} had to fall back from ${this.threatName(threat)}.`] };
   }
@@ -1426,7 +1515,7 @@ export class World {
   // ---------- raids ----------
 
   canRaid(): { ok: boolean; reason?: string } {
-    if (this.corrupt.cleansed) return { ok: false, reason: `${this.corrupt.name} is cleansed.` };
+    if (this.corrupt.cleansed) return { ok: false, reason: `${cap(this.corrupt.name)} is cleansed.` };
     return this.canEnterTower();
   }
 
@@ -1476,7 +1565,8 @@ export class World {
   }
 
   canAttackHeart(): { ok: boolean; reason?: string } {
-    if (!this.heart || this.heart.down) return { ok: false, reason: 'There is no heart to fight.' };
+    const h = this.heartHere();
+    if (!h || h.down) return { ok: false, reason: 'There is no heart to fight.' };
     return this.canEnterTower();
   }
 
@@ -1491,8 +1581,10 @@ export class World {
     this.climbedWith = party.map((p) => p.id);
     this.phase = 'tower';
     this.raid = 'fountainHeart';
-    this.battle = new Battle(party.map((p) => p.hero!), 2 + this.town.level, this.floorSeed(79), {
-      guard: { enemies: ['heart', 'husk', 'husk'] }, aura: { drain: Math.max(0.02, slimeDrain(this.slimeDepthAtTown() + 0.5)), slow: 0 }, difficulty: 1, heroes: party.map((p) => ({ bonus: this.tripBonus(p) })), trip: this.trip,
+    const out = this.playerTown();
+    const depth = out ? Math.max(0, out.slime - out.hours) : this.slimeDepthAtTown();
+    this.battle = new Battle(party.map((p) => p.hero!), 2 + (out ? out.level : this.town.level), this.floorSeed(79), {
+      guard: { enemies: ['heart', 'husk', 'husk'] }, aura: { drain: Math.max(0.02, slimeDrain(depth + 0.5)), slow: 0 }, difficulty: 1, heroes: party.map((p) => ({ bonus: this.tripBonus(p) })), trip: this.trip,
     });
     return this.battle;
   }
@@ -1503,40 +1595,114 @@ export class World {
       c.age = Math.max(0, c.age - 20);
       c.lastRaidDay = this.day;
       c.slime = Math.max(0, this.slime() - 1.5);
-      c.exposedUntil = this.day + 3;
+      c.exposedUntil = this.day;
       if (c.nextWaveDay !== null) c.nextWaveDay += 7;
-      this.notices.push(`The heart of ${c.name} is down. The tower shrinks back. For 3 days its fountain is open: deposit ${cleanseNeed(c.age) - c.cleansePaid} Value there to cleanse it for good.`);
+      this.notices.push(`The heart of ${c.name} is down, and its fountain lies open in front of you. Deposit anything at all from your bag there before you leave and the tower is cleansed for good: a new town starts with what you put in. Leave it, and the heart grows back.`);
       this.moments.push({ day: this.day, time: this.time, text: `Heroes of ${this.town.name} brought down the heart of ${c.name}.`, who: this.climbedWith, big: true });
     } else if (this.raid === 'outskirts' && b.phase === 'cleared') {
       c.age = Math.max(0, c.age - 3);
       c.lastRaidDay = this.day;
       c.slime = Math.max(0, this.slime() - 0.25);
       this.notices.push(`You cleared the outskirts of ${c.name}. It and its slime shrink back a little.`);
-    } else if (this.raid === 'fountainHeart' && b.phase === 'cleared' && this.heart) {
-      this.heart.down = true;
-      this.notices.push(`The heart over the fountain is dead. Deposit anything at the fountain before day ${this.heart.due} to take it back (100 or more keeps the town fed tomorrow).`);
+    } else if (this.raid === 'fountainHeart' && b.phase === 'cleared' && this.heartHere()) {
+      const h = this.heartHere()!;
+      h.down = true;
+      this.notices.push(`The heart over the fountain is dead. Deposit anything at the fountain before day ${h.due} to take it back (100 or more keeps the town fed tomorrow).`);
     }
     this.raid = null;
   }
 
   /** While the corrupted tower's heart is down, carry gear out and deposit it in its fountain. */
+  /** With the heart down, anything at all deposited in the corrupted tower's fountain cleanses it. A new town
+   *  starts there, its fountain holding exactly what went in. */
   depositCorrupt(itemIds: string[]): number {
     const c = this.corrupt;
-    if (this.phase !== 'town' || c.cleansed || c.exposedUntil < this.day) return 0;
+    if (!this.canCleanse()) return 0;
     const hero = this.playerHero();
     const items = hero.inventory.filter((i) => itemIds.includes(i.id));
-    for (const i of items) discard(hero, i.id);
     const total = items.reduce((n, i) => n + i.value, 0);
-    c.cleansePaid += total;
-    if (c.cleansePaid >= cleanseNeed(c.age)) {
-      c.cleansed = true;
-      c.stacked = 0;
-      c.nextWaveDay = null;
-      this.notices.push(`${c.name} is cleansed! Its fountain runs clear again. Someday a town could grow there.`);
-      this.moments.push({ day: this.day, time: this.time, text: `${c.name} was cleansed.`, who: [this.playerId], big: true });
-      for (const p of this.townsfolk()) adjustFeeling(p, this.playerId, 10);
-    }
+    if (total <= 0) return 0;
+    for (const i of items) discard(hero, i.id);
+    c.cleansePaid = total;
+    c.cleansed = true;
+    c.stacked = 0;
+    c.nextWaveDay = null;
+    c.cleansedCount = (c.cleansedCount ?? 0) + 1;
+    c.nextSpireDay = this.day + this.rng.int(NEXT_SPIRE_DAYS[0], NEXT_SPIRE_DAYS[1]);
+    const t = this.foundTown(total);
+    this.notices.push(`${cap(c.name)} is cleansed! Its fountain runs clear again with the ${total} Value you put in, and a new town can grow around it: ${t.name}. For now it is empty houses on the hills. Townsfolk may ask to move there.`);
+    this.moments.push({ day: this.day, time: this.time, text: `${cap(c.name)} was cleansed, and ${t.name} was founded around its fountain.`, who: [this.playerId], big: true });
+    for (const p of this.townsfolk()) adjustFeeling(p, this.playerId, 10);
     return total;
+  }
+
+  /** The corrupted tower's fountain is open: its heart is down today. */
+  canCleanse(): boolean {
+    const c = this.corrupt;
+    return this.phase === 'town' && !c.cleansed && c.exposedUntil >= this.day;
+  }
+
+  /** A new town around a cleansed fountain. It starts with houses and nobody in them. */
+  private foundTown(value: number): OutTown {
+    const n = this.outposts.length;
+    const L = levelFor(value);
+    const t: OutTown = {
+      id: `town-${n + 1}`, name: OUTPOST_NAMES[n % OUTPOST_NAMES.length] + (n >= OUTPOST_NAMES.length ? ` ${Math.floor(n / OUTPOST_NAMES.length) + 1}` : ''),
+      level: L, reserve: value, lifetimeDeposits: value, buildings: [], peak: Math.max(1, L), founded: this.day,
+      hours: 6, slime: 0, heart: null, nightsUnguarded: 0,
+    };
+    this.outpostBuildings(t);
+    this.outposts.push(t);
+    return t;
+  }
+
+  /** An outpost has the buildings of its level, and loses them as it drops. */
+  private outpostBuildings(t: OutTown): void {
+    const want = new Set<string>();
+    for (let k = 1; k <= Math.max(1, t.level); k++) for (const id of OUTPOST_BUILDINGS[k] ?? []) want.add(id);
+    t.buildings = t.buildings.filter((b) => want.has(b.defId));
+    for (const id of want) if (!t.buildings.some((b) => b.defId === id)) t.buildings.push({ defId: id, level: 1, age: 0, addedAt: this.day });
+    for (const b of t.buildings) b.level = Math.max(1, Math.min(5, t.level));
+  }
+
+  outpost(id: string): OutTown {
+    const t = this.outposts.find((x) => x.id === id);
+    if (!t) throw new Error(`No town ${id}`);
+    return t;
+  }
+
+  canTravel(): { ok: boolean; reason?: string } {
+    if (this.phase !== 'town') return { ok: false, reason: 'Not now.' };
+    if (this.climbedToday) return { ok: false, reason: 'The road takes a whole day. Set out in the morning, before you climb.' };
+    if (this.time >= TOWER_CLOSES) return { ok: false, reason: 'Too late in the day to set out.' };
+    return { ok: true };
+  }
+
+  /** Travel takes the day: you arrive in time for dinner, and the town you left runs on its own. */
+  travelTo(townId: string | null): void {
+    const can = this.canTravel();
+    if (!can.ok) throw new Error(can.reason);
+    const me = this.player();
+    if ((me.townId ?? null) === townId) return;
+    const dest = townId ? this.outpost(townId) : null;
+    if (dest?.fallen) throw new Error('That town is gone.');
+    this.climbedToday = true;
+    this.party = [this.playerId];
+    this.spend(Math.max(0, DINNER - this.time));
+    if (townId) me.townId = townId;
+    else delete me.townId;
+    this.notices.push(`A long day on the road. You reach ${dest ? dest.name : this.town.name} as the lamps are lit.`);
+  }
+
+  /** Name, level and fountain of the town you are in. */
+  hereName(): string {
+    return this.playerTown()?.name ?? this.town.name;
+  }
+
+  /** People of the town you are in, you included. */
+  hereFolk(): Person[] {
+    const t = this.playerTown();
+    return t ? this.people.filter((p) => !p.gone && (p.townId === t.id)) : this.living();
   }
 
   /** Each day the corrupted tower grows, faster when nobody pushes back; an open fountain closes; a heart's deadline runs. */
@@ -1544,10 +1710,9 @@ export class World {
     const c = this.corrupt;
     if (!c.cleansed) {
       c.age += 1 + (this.day - c.lastRaidDay > 20 ? 0.5 : 0);
-      if (c.cleansePaid > 0 && c.exposedUntil < this.day) {
-        c.cleansePaid = 0;
-        this.notices.push(`The heart of ${c.name} has grown back. What was deposited there is lost.`);
-      }
+      if (c.exposedUntil > 0 && c.exposedUntil === this.day - 1) this.notices.push(`The heart of ${c.name} has grown back over its fountain.`);
+    } else if (c.nextSpireDay != null && this.day >= c.nextSpireDay) {
+      this.newSpire();
     }
     for (const b of this.town.buildings) if ((b.damaged ?? 0) > 0) b.damaged! -= 1;
     this.slimeTick();
@@ -1556,6 +1721,219 @@ export class World {
       this.phase = 'fallen';
       this.notices.push(`The corruption heart was not cleared in time. ${this.town.name} has fallen, and its tower now feeds the corruption.`);
     }
+  }
+
+  /** Weeks after a cleansing, a new corrupted tower takes root farther off, about six hours from every town. */
+  private newSpire(): void {
+    const old = this.corrupt;
+    const n = old.cleansedCount ?? 1;
+    const name = NEXT_SPIRES[(n - 1) % NEXT_SPIRES.length];
+    this.corrupt = {
+      name, hours: 6, age: 10, lastRaidDay: this.day, stacked: 0, nextWaveDay: null, lastWaveDay: null, exposedUntil: 0, cleansePaid: 0,
+      cleansed: false, slime: SLIME_START, slimeBand: 'far', cleansedCount: n, nextSpireDay: null,
+    };
+    for (const t of this.outposts) if (!t.fallen) { t.hours = 6; t.slime = SLIME_START; t.slimeBand = 'far'; }
+    this.notices.push(`Travellers bring bad news: a new corrupted tower, ${name}, has taken root in the wilds, about six hours from ${this.outposts.some((t) => !t.fallen) ? 'each of your towns' : this.town.name}. Its slime will start to spread.`);
+    this.moments.push({ day: this.day, time: this.time, text: `${cap(name)} took root.`, who: [], big: true });
+  }
+
+  /** A night in a town you are not living in (or are): its heroes climb and guard, its fountain pays upkeep, the
+   *  slime presses on it, and people come and go. Same fountain rules as the first town. */
+  private outpostNight(t: OutTown): void {
+    const news: string[] = [];
+    const folk = () => this.residents(t.id);
+    const meHere = this.player().townId === t.id;
+    const c = this.corrupt;
+    const active = !c.cleansed;
+    // Heroes: one stays on guard when there are two or more; the rest climb the tower beside the fountain.
+    const heroes = folk().filter((p) => p.role === 'hero' && !p.isPlayer && p.hero);
+    let guard = heroes.filter((p) => p.assignment === 'guard' && !this.climbedWith.includes(p.id));
+    const free = heroes.filter((p) => p.assignment === 'climb' && !this.climbedWith.includes(p.id) && !guard.includes(p));
+    if (!guard.length && free.length >= 2 && !meHere) {
+      const cands = free.filter((p) => !p.assignmentSet).sort((a, b) => a.personality.courage - b.personality.courage);
+      if (cands.length) guard = [cands[0]];
+    }
+    for (const g of this.npcParties(free.filter((p) => !guard.includes(p)))) news.push(this.npcPartyClimb(g).text);
+    // Tonight's threat. You being here keeps it safe, unless you spent the day in the tower.
+    const room = Math.max(1, t.level);
+    if (t.reserve > 0 || folk().length) {
+      const chance = threatChance(room, t.nightsUnguarded, t.reserve, 0) * (active ? 1 : 1 / 3);
+      const watched = meHere && !this.climbedToday;
+      const guarded = watched || guard.some((g) => !g.gone);
+      t.nightsUnguarded = guarded ? 0 : t.nightsUnguarded + 1;
+      if (this.rng.chance(chance)) {
+        const count = 2 + Math.floor(room / 3) + Math.min(3, Math.floor(t.nightsUnguarded / 2));
+        const threat: Threat = { enemies: Array.from({ length: count }, () => 'husk' as EnemyType), floor: room, weak: count <= 2, beasts: false };
+        if (watched) news.push(`Tower things came to the edge of town in the night. Seeing you there, they slunk off.`);
+        else {
+          let held = false;
+          const gs = guard.filter((g) => !g.gone);
+          if (gs.length) { const r = this.npcDefend(gs, threat, t); news.push(...r.lines); held = r.held; }
+          if (!held) {
+            const lost = Math.round(t.reserve * (0.2 + this.rng.next() * 0.2) * (gs.length ? 0.5 : 1));
+            t.reserve -= lost;
+            news.push(`Tower things got in and tore at the fountain. ${lost} Value is gone.`);
+            const adults = folk().filter((p) => !p.isPlayer && isAdult(p));
+            if (adults.length && this.rng.chance(0.4)) {
+              const v = this.rng.pick(adults);
+              v.injuredDays = 3;
+              v.mood = Math.max(0, v.mood - 10);
+              news.push(`${v.name} was hurt.`);
+            }
+          }
+        }
+      } else if (guarded) news.push(watched ? 'A quiet night.' : `${guard.map((g) => g.name.split(' ')[0]).join(' and ')} stood watch. A quiet night.`);
+    }
+    // Upkeep, then the level follows the fountain.
+    const cost = upkeep(t.level);
+    if (t.reserve < cost && t.level > 0) news.push(`The fountain could not cover the ${cost} Value upkeep.`);
+    t.reserve = Math.max(0, t.reserve - cost);
+    const before = t.level;
+    t.level = levelFor(t.reserve);
+    if (t.level !== before) {
+      this.outpostBuildings(t);
+      const up = t.level > before;
+      const msg = up ? `${t.name} grows to level ${t.level}.` : t.level === 0 ? `${t.name}'s fountain is empty. It is level 0, and nothing holds the slime back there.` : `${t.name} drops to level ${t.level}.`;
+      news.push(msg);
+      this.notices.push(msg);
+      t.peak = Math.max(t.peak, t.level);
+    }
+    // The slime presses on this town too, from the same corrupted tower.
+    if (active) {
+      const spread = slimeSpread(c.age, this.day - c.lastRaidDay);
+      const edge = t.hours - pushRadius(t.level);
+      let s = t.slime;
+      if (t.level <= 0) s = Math.min(t.hours + 1, s + Math.max(spread, SLIME_UNRESISTED));
+      else if (s > edge) s = Math.max(edge, s - 0.25);
+      else s = Math.min(edge, s + spread);
+      t.slime = Math.round(s * 1000) / 1000;
+    } else t.slime = Math.max(0, t.slime - 0.25);
+    const band = slimeBandFor(t.hours - t.slime);
+    if (active && band !== (t.slimeBand ?? 'far')) {
+      const msg: Record<SlimeBand, string> = {
+        far: `The slime has drawn back from ${t.name}.`, horizon: `The purple slime is on the hills in sight of ${t.name}.`,
+        doorstep: `The purple slime has reached the edge of ${t.name}.`, inTown: `The purple slime is in the lanes of ${t.name}.`,
+      };
+      this.notices.push(msg[band]);
+      news.push(msg[band]);
+    }
+    t.slimeBand = band;
+    // An empty town just sits empty. With people living there, the slime over an empty fountain grows a heart.
+    if (active && t.level <= 0 && t.slime >= t.hours && !t.heart && folk().length) {
+      t.heart = { due: this.day + HEART_DAYS, down: false, paid: 0, need: 1 };
+      this.notices.push(`A corruption heart takes root over the fountain of ${t.name}. Kill it, then deposit anything there within ${HEART_DAYS} days, or the town falls.`);
+    }
+    if (t.heart && this.day >= t.heart.due) {
+      t.fallen = true;
+      const fled = folk();
+      for (const p of fled) delete p.townId;
+      this.notices.push(`The heart over ${t.name}'s fountain was not cleared in time. The town has fallen to the corruption.${fled.length ? ` Its people (${fled.map((p) => p.name.split(' ')[0]).join(', ')}) flee back to ${this.town.name}.` : ''}`);
+      this.moments.push({ day: this.day, time: this.time, text: `${t.name} fell to the corruption.`, who: fled.map((p) => p.id), big: true });
+      t.news = news;
+      return;
+    }
+    // People: the slime frightens them, moods settle, the hurt mend.
+    for (const p of folk()) {
+      if (p.isPlayer) continue;
+      if ((p.injuredDays ?? 0) > 0) p.injuredDays! -= 1;
+      p.mood += (50 - p.mood) * 0.1 + (band === 'inTown' ? -3 : band === 'doorstep' ? -1 : 0);
+      p.mood = Math.max(0, Math.min(100, Math.round(p.mood)));
+      if (active && !p.gone && this.rng.chance(this.fleeChance(p, band))) {
+        p.gone = 'left';
+        news.push(`${p.name} couldn't stand the slime and left.`);
+      }
+    }
+    // Strangers sometimes settle in a town with houses standing empty.
+    if (t.level >= 1 && folk().length < 8 + 5 * t.level && this.rng.chance(0.05)) {
+      const st = this.stranger(t.id);
+      news.push(`${st.name}, a stranger off the road, found an empty house in ${t.name} and stayed.`);
+    }
+    // The tower here sends heroes the same way as at home.
+    if (t.level >= 1 && this.rng.chance(arrivalChance(t.level, folk().filter((p) => p.role === 'hero').length))) {
+      const cands = folk().filter((p) => p.role === 'townsfolk' && years(p) >= 16 && years(p) <= 45);
+      if (cands.length && this.rng.chance(0.4)) {
+        const pick = this.rng.pick(cands);
+        this.awaken(pick);
+        news.push(`${pick.name} woke up a hero.`);
+      } else {
+        const gender: Gender = this.rng.chance(0.5) ? 'f' : 'm';
+        const p = this.spawnHero(`${this.rng.pick(STRANGER_NAMES[gender])} ${this.rng.pick(STRANGER_NAMES.last)}`, gender, false);
+        p.townId = t.id;
+        this.people.push(p);
+        const msg = `The tower at ${t.name} flared, and ${p.name} stumbled out: a new hero, a ${CLASSES[p.hero!.classId].name}.`;
+        news.push(msg);
+        this.notices.push(msg);
+      }
+    }
+    if (!news.length) news.push('A quiet day.');
+    t.news = news;
+  }
+
+  /** A newcomer off the road: a plain townsperson. */
+  stranger(townId?: string): Person {
+    const gender: Gender = this.rng.chance(0.5) ? 'f' : 'm';
+    const p: Person = {
+      id: `folk-${this.day}-${this.rng.int(0, 99999)}`, name: `${this.rng.pick(STRANGER_NAMES[gender])} ${this.rng.pick(STRANGER_NAMES.last)}`, gender,
+      age: this.rng.int(18, 50) * DAYS_PER_YEAR, role: 'townsfolk', job: null, workplace: null, personality: randomPersonality(this.rng),
+      proficiency: rollProficiency(this.rng, {}), coins: this.rng.int(5, 25), mood: 55, ageLimit: 80, feelings: {}, bonds: {}, outOfWorkDays: 0,
+      assignment: 'rest', isPlayer: false, wish: 'wants somewhere to start over', secret: 'left something behind on the road', lastTalkDay: -1,
+    };
+    if (townId) p.townId = townId;
+    this.people.push(p);
+    return p;
+  }
+
+  /** Townsfolk of the first town who might ask to move: the restless, the curious and the brave. */
+  private offerSettlers(): void {
+    this.settlerOffers = this.settlerOffers.filter((o) => o.until >= this.day + 1 && !this.person(o.personId).gone && !this.person(o.personId).townId);
+    const open = this.outposts.filter((t) => !t.fallen && t.level >= 1);
+    if (!open.length || this.settlerOffers.length >= 3 || !this.rng.chance(0.2)) return;
+    const t = this.rng.pick(open);
+    const homeHeroes = this.heroes().filter((p) => !p.isPlayer);
+    const cands = this.living().filter((p) => !p.isPlayer && isAdult(p) && (p.role === 'townsfolk' || (p.role === 'hero' && homeHeroes.length > 1)) && p.job !== 'mayor'
+      && !this.settlerOffers.some((o) => o.personId === p.id));
+    if (!cands.length) return;
+    const weight = (p: Person) => Math.pow(p.personality.curiosity + p.personality.courage + (p.job ? 0 : 0.6) + (p.mood < 40 ? 0.4 : 0), 3);
+    const total = cands.reduce((n, p) => n + weight(p), 0);
+    let x = this.rng.next() * total;
+    let pick = cands[0];
+    for (const p of cands) { x -= weight(p); if (x <= 0) { pick = p; break; } }
+    this.settlerOffers.push({ personId: pick.id, townId: t.id, until: this.day + 3 });
+    const fam = this.household(pick).length - 1;
+    this.notices.push(`${pick.name} asks if they could move to ${t.name}${fam ? `, with their family` : ''}. (See Your towns.)`);
+  }
+
+  /** Someone and the spouse and young children who would go with them. */
+  household(p: Person): Person[] {
+    return [p, ...this.living().filter((o) => o !== p && !o.isPlayer && o.role !== 'hero' && (o.bonds[p.id] === 'spouse' || p.bonds[o.id] === 'spouse' || (o.parents?.includes(p.id) && !isAdult(o))))];
+  }
+
+  acceptSettler(personId: string): string {
+    const o = this.settlerOffers.find((x) => x.personId === personId);
+    if (!o) throw new Error('No such offer.');
+    const t = this.outpost(o.townId);
+    const p = this.person(personId);
+    const moving = this.household(p);
+    for (const m of moving) {
+      m.townId = t.id;
+      if (m.role !== 'hero') { m.job = null; m.workplace = null; }
+      this.party = this.party.filter((x) => x !== m.id);
+      if (this.guardDuty === m.id) this.guardDuty = null;
+    }
+    this.settlerOffers = this.settlerOffers.filter((x) => !moving.some((m) => m.id === x.personId));
+    this.dropOrphanJobs();
+    adjustFeeling(p, this.playerId, 5);
+    const names = moving.map((m) => m.name.split(' ')[0]);
+    const text = `${names.join(' and ')} pack${moving.length > 1 ? '' : 's'} up and set out for ${t.name}.`;
+    this.notices.push(text);
+    return text;
+  }
+
+  declineSettler(personId: string): void {
+    const p = this.person(personId);
+    this.settlerOffers = this.settlerOffers.filter((x) => x.personId !== personId);
+    adjustFeeling(p, this.playerId, -3);
+    p.mood = Math.max(0, p.mood - 3);
   }
 
   /** Hours of road the slime covers from the corrupted tower. */
@@ -1815,6 +2193,12 @@ export class World {
     const items = hero.inventory.filter((i) => itemIds.includes(i.id));
     for (const i of items) discard(hero, i.id);
     const total = items.reduce((n, i) => n + i.value, 0);
+    const out = this.playerTown();
+    if (out) {
+      this.fillOutpost(out, total);
+      this.payHeart(total, out);
+      return total;
+    }
     this.fillFountain(total, items.filter(isArtifact).reduce((n, i) => n + i.value, 0));
     this.creditDeposit(total, this.climbedWith.includes(this.playerId) ? this.climbedWith : [this.playerId]);
     this.payHeart(total);
@@ -1845,14 +2229,21 @@ export class World {
     this.town.seeping = s - r || undefined;
   }
 
+  /** An outpost's fountain takes Value at once (Artifacts too: it has no level a day to hold to yet). */
+  private fillOutpost(t: OutTown, total: number): void {
+    t.reserve += total;
+    t.lifetimeDeposits += total;
+  }
+
   /** Deposits after the heart over the fountain is dead clear the corruption. */
-  private payHeart(total: number): void {
-    const h = this.heart;
+  private payHeart(total: number, out?: OutTown): void {
+    const h = out ? out.heart : this.heart;
     if (!h || !h.down || total <= 0) return;
     h.paid += total;
     if (h.paid >= h.need) {
-      this.heart = null;
-      this.notices.push(`The last of the corruption washes out of the fountain. ${this.town.name} is safe, for now.`);
+      if (out) out.heart = null;
+      else this.heart = null;
+      this.notices.push(`The last of the corruption washes out of the fountain. ${out ? out.name : this.town.name} is safe, for now.`);
       this.moments.push({ day: this.day, time: this.time, text: 'The fountain runs clear again.', who: [], big: true });
     }
   }
@@ -1883,6 +2274,13 @@ export class World {
     deposited += art;
     hero.inventory = [];
     p.coins += sold;
+    // Each hero deposits in the fountain of the town they live in.
+    const out = p.townId ? this.outposts.find((t) => t.id === p.townId) : undefined;
+    if (out) {
+      this.fillOutpost(out, deposited);
+      this.payHeart(deposited, out);
+      return { deposited, sold };
+    }
     this.fillFountain(deposited, art);
     this.creditDeposit(deposited, crew);
     this.payHeart(deposited);
@@ -1896,6 +2294,7 @@ export class World {
   }
 
   canSell(): boolean {
+    if (this.playerTown()) return false;
     return this.hasBuilding('market') || this.hasBuilding('blacksmith');
   }
 
@@ -1976,10 +2375,12 @@ export class World {
     this.assignJobs();
     const departures = this.dailyPeople();
     this.familyNight();
+    for (const t of this.outposts) if (!t.fallen) this.outpostNight(t);
+    this.offerSettlers();
     const report: DayReport = { day: this.day, upkeep: cost, short, change, ledger, departures, night };
     this.lastReport = report;
     // A new day.
-    for (const p of this.living()) {
+    for (const p of this.allLiving()) {
       const child = !isAdult(p);
       p.age += ageStep(p);
       if (child && isAdult(p)) {
@@ -2086,9 +2487,16 @@ export class World {
 
   /** The tower may send children to married couples; children who lose both parents are taken in. */
   private familyNight(): void {
-    const r = familyNight({ day: this.day, time: this.time, rng: this.rng, people: this.people, townLevel: this.town.level, townName: this.town.name, playerId: this.playerId });
-    this.notices.push(...r.notices);
-    this.moments.push(...r.moments);
+    const towns: Array<{ id?: string; level: number; name: string }> = [{ level: this.town.level, name: this.town.name }, ...this.outposts.filter((t) => !t.fallen)];
+    for (const t of towns) {
+      // Each town's families grow under their own roof; the dead stay in every pool so names and orphans resolve.
+      const pool = this.people.filter((p) => p.gone || p.townId === t.id);
+      const before = pool.length;
+      const r = familyNight({ day: this.day, time: this.time, rng: this.rng, people: pool, townLevel: t.level, townName: t.name, playerId: this.playerId });
+      for (const kid of pool.slice(before)) { if (t.id) kid.townId = t.id; this.people.push(kid); }
+      this.notices.push(...r.notices);
+      this.moments.push(...r.moments);
+    }
   }
 
   private levelUp(prev: LevelChange | null): LevelChange {
@@ -2363,6 +2771,8 @@ export class World {
       guardDuty: this.guardDuty,
       corrupt: this.corrupt,
       heart: this.heart,
+      outposts: this.outposts,
+      settlerOffers: this.settlerOffers,
     };
   }
 
@@ -2379,6 +2789,7 @@ export class World {
       marketStock: d.marketStock ?? [], trader: d.trader ?? null, chest: d.chest ?? [], seenEnemies: d.seenEnemies ?? [], usedToday: d.usedToday ?? [],
       stirDays: d.stirDays ?? 0, splitToday: d.splitToday ?? false, nightsUnguarded: d.nightsUnguarded ?? 0, guardDuty: d.guardDuty ?? null,
       ...(d.corrupt ? { corrupt: d.corrupt } : {}), heart: d.heart ?? null,
+      outposts: d.outposts ?? [], settlerOffers: d.settlerOffers ?? [],
     });
     // Older saves could give a new hero the id of a dead one; give the dead their own ids again.
     const seen = new Set<string>();
@@ -2403,6 +2814,11 @@ export class World {
     }
     return w;
   }
+}
+
+/** Capitalizes a sentence that starts with a name like "the Greyfen Spire". */
+function cap(s: string): string {
+  return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
 /** Total stats for a person's hero, if they have one. */
