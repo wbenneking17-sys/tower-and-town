@@ -54,14 +54,23 @@ export interface Person {
   injuredDays?: number;
   /** The player set this hero's assignment (NPC heroes then won't pick guard duty on their own). */
   assignmentSet?: boolean;
+  /** The married couple the tower sent this child to. */
+  parents?: string[];
+  /** The couple who took this child in after both parents were lost. */
+  guardians?: string[];
+  /** The day the tower last sent this person's family a child. */
+  lastChildDay?: number;
 }
 
 export function years(p: Person): number {
   return Math.floor(p.age / DAYS_PER_YEAR);
 }
 
+/** The age children come of age: they can work, court, and be made heroes. */
+export const ADULT_YEARS = 16;
+
 export function isAdult(p: Person): boolean {
-  return years(p) >= 16;
+  return years(p) >= ADULT_YEARS;
 }
 
 export function randomPersonality(rng: Rng): Personality {

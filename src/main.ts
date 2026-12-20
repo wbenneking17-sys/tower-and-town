@@ -12,7 +12,8 @@ import { TownScene } from './game/TownScene';
 import { ageBoost, buildingDef, fanciness, jobSlots } from './world/buildings';
 import { jobName } from './world/jobs';
 import type { JobId } from './world/jobs';
-import { feeling, feelingWord, moodWord, partnerOf, years } from './world/people';
+import { familyLine } from './world/family';
+import { feeling, feelingWord, isAdult, moodWord, partnerOf, years } from './world/people';
 import type { Assignment, Gender, Person } from './world/people';
 import { BESTIARY, CHEST_SLOTS, TOWER_STAGES, WAVE_LEVEL, cleanseNeed, towerFloor, towerStage, pushRadius, DINNER, MEALS, SOAK_PRICE, SPAR_PRICE, TOWER_CLOSES, World, heroesNeeded, levelThreshold, upkeep, RISK_LABEL, riskStyle } from './world/world';
 import type { MealId } from './world/world';
@@ -229,6 +230,7 @@ function roleLine(p: Person): string {
     return `Hero, ${cls}, level ${lvl}${p.job === 'mayor' ? ', and mayor' : ''}${p.isPlayer ? '' : ` · ${RISK_LABEL[riskStyle(p)].toLowerCase()} in the tower`}`;
   }
   if (p.role === 'bygone') return `Bygone hero${p.hero ? `, once level ${heroLevel(p.hero)}` : ''}`;
+  if (!isAdult(p)) return 'Child';
   if (!p.job) return 'Out of work';
   const where = p.workplace ? ` at the ${buildingDef(p.workplace).name.replace(/ \(.*\)/, '').replace(/^The /, '')}` : '';
   return `${jobName(p.job)}${where}`;
@@ -886,6 +888,8 @@ function personPanel(w: World, p: Person): HTMLElement {
     el('div', { class: 'small' }, roleLine(p)),
     el('div', { class: 'small muted' }, `Looks ${moodWord(p.mood)}. ${first(p)} ${feelingWord(f)} you.${bond ? ` ${bond === 'spouse' ? 'Your spouse.' : bond === 'engaged' ? 'Engaged to you.' : 'Courting you.'}` : partner && partner !== me.id ? ` ${p.bonds[partner] === 'spouse' ? 'Married' : 'Spoken for'}.` : ''}`),
   );
+  const fam = familyLine(w.people, p);
+  if (fam) box.append(el('div', { class: 'small muted' }, fam));
   const court = w.canCourt(p.id);
   box.append(el('div', { class: 'row' },
     button('Talk (30m)', () => {

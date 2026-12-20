@@ -15,6 +15,7 @@ import type { Moment } from './events';
 import { JOBS, aJob, jobName } from './jobs';
 import type { JobId } from './jobs';
 import { LARKSPAN, makeLarkspanPeople } from './larkspan';
+import { ageStep, comeOfAge, familyMood, familyNight } from './family';
 import { adjustFeeling, DAYS_PER_YEAR, feeling, isAdult, partnerOf, randomPersonality, rollProficiency, years } from './people';
 import type { Assignment, Gender, Person } from './people';
 import { helpReveal, talk } from './talk';
@@ -1903,10 +1904,19 @@ export class World {
     this.towerSendsHero();
     this.assignJobs();
     const departures = this.dailyPeople();
+    this.familyNight();
     const report: DayReport = { day: this.day, upkeep: cost, short, change, ledger, departures, night };
     this.lastReport = report;
     // A new day.
-    for (const p of this.living()) p.age += 1;
+    for (const p of this.living()) {
+      const child = !isAdult(p);
+      p.age += ageStep(p);
+      if (child && isAdult(p)) {
+        const text = comeOfAge(this.rng, p);
+        this.notices.push(text);
+        this.moments.push({ day: this.day + 1, time: DAY_START, text, who: [p.id], big: true });
+      }
+    }
     this.day += 1;
     this.time = DAY_START;
     this.climbedToday = false;
@@ -1981,6 +1991,7 @@ export class World {
       p.mood += (50 - p.mood) * 0.1 + well;
       if ((p.injuredDays ?? 0) > 0) p.injuredDays! -= 1;
       if (Object.values(p.bonds).includes('spouse')) p.mood += 1;
+      p.mood += familyMood(this.people, p);
       if (p.role === 'townsfolk' && isAdult(p) && !p.job) {
         p.outOfWorkDays += 1;
         p.mood -= 5;
@@ -2000,6 +2011,13 @@ export class World {
       p.mood = Math.max(0, Math.min(100, Math.round(p.mood)));
     }
     return out;
+  }
+
+  /** The tower may send children to married couples; children who lose both parents are taken in. */
+  private familyNight(): void {
+    const r = familyNight({ day: this.day, time: this.time, rng: this.rng, people: this.people, townLevel: this.town.level, townName: this.town.name, playerId: this.playerId });
+    this.notices.push(...r.notices);
+    this.moments.push(...r.moments);
   }
 
   private levelUp(prev: LevelChange | null): LevelChange {
