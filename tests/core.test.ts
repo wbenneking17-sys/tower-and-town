@@ -250,7 +250,7 @@ describe('battles', () => {
     expect(stats(party)).toBe(stats(solo));
   });
 
-  it('needlers shoot the least armored hero in reach; the boss chases whoever hit it last', () => {
+  it('enemies go for the nearest hero, not the weakest; ties go to whoever hit them last; the boss chases whoever hit it last', () => {
     const a = newHero('Tank', 'bulwark');
     const c = newHero('Caster', 'lumen');
     const b = new Battle([a, c], 1, 5);
@@ -259,6 +259,9 @@ describe('battles', () => {
     if (needler) {
       ha.x = needler.x + 1; ha.y = needler.y;
       hc.x = needler.x + 3; hc.y = needler.y;
+      expect(b.targetFor(needler)?.id).toBe(ha.id);
+      hc.x = needler.x - 1;
+      needler.lastHitBy = hc.id;
       expect(b.targetFor(needler)?.id).toBe(hc.id);
     }
     const boss = b.enemies().find((e) => e.isBoss)!;

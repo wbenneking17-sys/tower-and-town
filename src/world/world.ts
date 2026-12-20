@@ -187,8 +187,8 @@ export const MEALS = {
 
 /** What each enemy is, for the library's bestiary. */
 export const BESTIARY: Record<string, string> = {
-  gloop: 'Gloop: a sloshing blob that rolls at whoever wears the least armor in reach.',
-  needler: 'Needler: shoots from 4 tiles away at the least armored hero it can reach. Fragile up close.',
+  gloop: 'Gloop: a sloshing blob that rolls at the nearest hero.',
+  needler: 'Needler: shoots from 4 tiles away at the nearest hero. Fragile up close.',
   brute: 'Lump Brute: slow, thick-skinned, hits hard. Goes for whoever is closest.',
   bellWarden: 'Bell Warden: the floor boss. Every third turn it raises its bell and marks a cross of tiles; get out of them. It chases whoever hit it last.',
   shardling: 'Shardling: cracks into two quick shards when it dies. Have something left for them.',
@@ -209,7 +209,7 @@ export const BESTIARY: Record<string, string> = {
   cinderhound: 'Cinderhound: fast, and hits harder when another hound is beside its prey.',
   ashwraith: 'Ash Wraith: its touch from 3 tiles drains mana.',
   tusker: 'River tusker: a bristled beast from the river woods. Charges far and hits hard, but its hide is thin.',
-  burrower: 'Burrower: hides under the floor where nothing can touch it, then bursts up beside the least armored hero.',
+  burrower: 'Burrower: hides under the floor where nothing can touch it, then bursts up beside whoever hit it last.',
 };
 
 export const POTION_PRICE = 10;

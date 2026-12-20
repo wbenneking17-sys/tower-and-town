@@ -255,7 +255,7 @@ export const ENEMY_TUNING: Record<EnemyType, { hitShare: number; hitsToKill: num
   shard: { hitShare: 0.05, hitsToKill: 1.2, range: 1, move: 4, defShare: 0.1 },
   /** Heals other enemies instead of attacking when any are hurt. */
   lanternmoth: { hitShare: 0.05, hitsToKill: 2.5, range: 3, move: 3, defShare: 0.1 },
-  /** Hides underground, then surfaces beside the least armored hero. */
+  /** Hides underground, then surfaces beside whoever hit it last, or a random hero. */
   burrower: { hitShare: 0.11, hitsToKill: 3.5, range: 1, move: 3, defShare: 0.3 },
   tusker: { hitShare: 0.1, hitsToKill: 4, range: 1, move: 4, defShare: 0.2 },
   /** Bosses of the higher bands. */
@@ -1138,13 +1138,14 @@ export class Battle {
     }
   }
 
+  /** The closest hero; on a tie, whoever hit this enemy last. Never the weakest on purpose. */
   private nearestHero(e: Unit): Unit | undefined {
-    return this.livingHeroes().sort((a, b) => dist(e, a) - dist(e, b) || a.hp - b.hp)[0];
+    const last = (u: Unit) => (u.id === e.lastHitBy ? 0 : 1);
+    return this.livingHeroes().sort((a, b) => dist(e, a) - dist(e, b) || last(a) - last(b))[0];
   }
 
   /**
-   * Who an enemy goes after. Brutes: whoever is closest. Gloops and needlers: the least armored hero
-   * they can reach this turn. The boss: whoever hit it last.
+   * Who an enemy goes after: the nearest hero, ties going to whoever hit it last. The boss: whoever hit it last.
    */
   targetFor(e: Unit): Unit | undefined {
     const heroes = this.livingHeroes();
@@ -1152,11 +1153,6 @@ export class Battle {
     if (e.isBoss && e.lastHitBy) {
       const h = heroes.find((u) => u.id === e.lastHitBy);
       if (h) return h;
-    }
-    if (e.enemyType === 'needler' || e.enemyType === 'gloop') {
-      const reach = e.moveTiles + e.range;
-      const inReach = heroes.filter((h) => dist(e, h) <= reach);
-      if (inReach.length) return inReach.sort((a, b) => a.stats.def - b.stats.def || dist(e, a) - dist(e, b))[0];
     }
     return this.nearestHero(e);
   }
@@ -1250,14 +1246,15 @@ export class Battle {
         return;
       }
     }
-    const target = this.livingHeroes().filter((u) => dist(u, e) <= e.range).sort((a, c) => a.hp - c.hp)[0];
+    const target = this.livingHeroes().filter((u) => dist(u, e) <= e.range).sort((a, c) => dist(e, a) - dist(e, c) || (a.id === e.lastHitBy ? -1 : c.id === e.lastHitBy ? 1 : 0))[0];
     if (target) this.strike(e, target, e.stats.dmg, { label: 'lashes' });
     void h;
   }
 
-  /** Surfaces next to the least armored hero (it can't attack the turn it comes up). */
+  /** Surfaces next to whoever hit it last, or a random hero (it can't attack the turn it comes up). */
   private burrowerTurn(e: Unit): void {
-    const target = this.livingHeroes().sort((a, c) => a.stats.def - c.stats.def)[0];
+    const heroes = this.livingHeroes();
+    const target = heroes.find((u) => u.id === e.lastHitBy) ?? (heroes.length ? this.rng.pick(heroes) : undefined);
     if (!target) return;
     let spot: Point | null = null;
     for (const [dx, dy] of DIRS) {
