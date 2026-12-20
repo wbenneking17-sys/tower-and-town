@@ -35,13 +35,17 @@ describe('corruption', () => {
     expect(gaps.every((g) => g <= 12)).toBe(true);
   });
 
-  it('two lost waves in a row grow a heart; leaving it 7 days makes the town fall', () => {
+  it('lost waves and level 0 never grow a heart on their own; a heart left 7 days makes the town fall', () => {
     const w = make();
     w.town.level = WAVE_LEVEL;
     w.setAssignment('brannoc', 'rest');
     for (const p of w.living()) if (p.workplace === 'palisade') p.workplace = null;
     for (let i = 0; i < 2; i++) { w.town.reserve = 100000; w.night = { threat: w.makeWave() }; const r = w.endDay(); expect(r.night!.through).toBe(true); }
-    expect(w.heart).not.toBeNull();
+    expect(w.heart).toBeNull();
+    w.day = 20; w.town.level = 1; w.town.reserve = 0; w.night = { threat: null }; w.endDay();
+    expect(w.town.level).toBe(0);
+    expect(w.heart).toBeNull();
+    w.growHeart('The corruption touches the town.');
     for (let i = 0; i < 9 && w.phase === 'town'; i++) { w.town.reserve = 100000; w.night = { threat: null }; w.endDay(); }
     expect(w.phase).toBe('fallen');
   });
@@ -50,8 +54,9 @@ describe('corruption', () => {
     const w = make();
     w.town.level = 1; w.town.reserve = 0; w.day = 20;
     w.night = { threat: null };
-    w.endDay(); // falls to level 0: the heart grows
+    w.endDay();
     expect(w.town.level).toBe(0);
+    w.growHeart('The corruption touches the town.');
     expect(w.heart).not.toBeNull();
     w.time = 9 * 60;
     w.attackHeart();

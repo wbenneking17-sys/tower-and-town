@@ -29,6 +29,8 @@ const BLOCKS = [9 * 60, 12 * 60, 15 * 60, 18 * 60, 21 * 60];
 export const OUTSIDE_HOURS = 9;
 /** A new town can't lose a level to a dry fountain in its first week. */
 export const GRACE_DAYS = 7;
+/** A new town's fountain: enough for ten days of level 1 upkeep with nobody climbing. */
+export const START_RESERVE = 1000;
 
 export type WorldPhase = 'town' | 'tower' | 'chooseHero' | 'noHeroes' | 'fallen';
 
@@ -314,7 +316,7 @@ export class World {
   private constructor(seed: number) {
     this.seed = seed >>> 0;
     this.rng = new Rng(this.seed ^ 0x2c1b3c6d);
-    this.town = { name: LARKSPAN.name, level: 1, reserve: 110, lifetimeDeposits: 0, buildings: [] };
+    this.town = { name: LARKSPAN.name, level: 1, reserve: START_RESERVE, lifetimeDeposits: 0, buildings: [] };
     this.people = [];
     this.playerId = 'player';
   }
@@ -1323,15 +1325,12 @@ export class World {
         lines.push(`${v.name} was hurt and will be off work for 4 days.`);
       }
     }
-    if (this.corrupt.stacked >= 2) {
-      lines.push('Corruption reached the fountain.');
-      this.growHeart(`A second wave in a row reached the fountain.`);
-    }
     return lines;
   }
 
-  /** A corruption heart takes root over the town's fountain. Kill it and deposit, or the town falls. */
-  private growHeart(why: string): void {
+  /** A corruption heart takes root over the town's fountain. Kill it and deposit, or the town falls.
+   *  Only the corruption itself can do this, to a level 0 town; its soldiers cannot. What triggers it is still to be decided. */
+  growHeart(why: string): void {
     if (this.heart) return;
     this.heart = { due: this.day + HEART_DAYS, down: false, paid: 0, need: 300 + 100 * this.town.level };
     this.notices.push(`${why} A corruption heart takes root over the fountain of ${this.town.name}. Kill it and deposit ${this.heart.need} Value within ${HEART_DAYS} days, or the town falls.`);
@@ -1905,7 +1904,7 @@ export class World {
     for (const b of this.town.buildings) b.level = Math.max(1, b.level - 1);
     this.dropOrphanJobs();
     this.notices.push(`The fountain ran dry. ${this.town.name} falls to level ${to}.`);
-    if (to <= 0) this.growHeart('With nothing left in the fountain, the corruption finds its way in.');
+    if (to <= 0) this.notices.push(`${this.town.name} has nothing left. It is open to the corruption now, if the corruption ever reaches it.`);
     return { from, to, added: [], lost, promoted: [] };
   }
 
