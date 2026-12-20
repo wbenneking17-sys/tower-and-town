@@ -211,7 +211,8 @@ export class BattleScene extends Phaser.Scene {
     if (!b) return;
     if (b !== this.lastBattle) {
       this.lastBattle = b;
-      this.seenLog = 0;
+      // A new floor's log holds only info lines; a fight picked up from a save has already been shown.
+      this.seenLog = b.log.length;
     }
 
     const hero = b.heroUnit();

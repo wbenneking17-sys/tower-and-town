@@ -1,6 +1,6 @@
 import { smartTurn } from '../core/autoplay';
-import { Battle, newTrip } from '../core/battle';
-import type { EnemyType } from '../core/battle';
+import { Battle, newTrip, tripFromSave, tripToSave } from '../core/battle';
+import type { BattleSave, EnemyType, TripSave } from '../core/battle';
 import type { HeroOptions, Trip } from '../core/battle';
 import { CLASSES, MAX_POTIONS, bagLimit, canEquip, discard, equip, heroLevel, newHero, totalStats } from '../core/hero';
 import { generateItem, rarityOf } from '../core/items';
@@ -2074,14 +2074,37 @@ export class World {
 
   // ---------- saving ----------
 
+  /** The fight in progress, so a reload picks it up exactly where it was (same floor, turn and finds). */
+  private climbToSave(): object | null {
+    const b = this.battle;
+    if (this.phase !== 'tower' || !b || !this.trip) return null;
+    const heroIds = b.party.map((h) => this.people.find((p) => p.hero === h)?.id ?? '');
+    return { battle: b.toSave(), heroIds, trip: tripToSave(this.trip), party: this.party, tripHours: this.tripHours, watching: this.watching, raid: this.raid, night: this.night };
+  }
+
+  private climbFromSave(c: { battle: BattleSave; heroIds: string[]; trip: TripSave; party: string[]; tripHours: number; watching: boolean; raid: World['raid']; night: World['night'] }): boolean {
+    const heroes = c.heroIds.map((id) => this.people.find((p) => p.id === id)?.hero);
+    if (!heroes.length || heroes.some((h) => !h)) return false;
+    this.trip = tripFromSave(c.trip);
+    this.battle = Battle.fromSave(c.battle, heroes as Hero[], this.trip);
+    this.party = c.party;
+    this.tripHours = c.tripHours;
+    this.watching = c.watching;
+    this.raid = c.raid ?? null;
+    this.night = c.night ?? null;
+    return true;
+  }
+
   toSave(): object {
+    const climb = this.climbToSave();
     return {
       version: SAVE_VERSION,
       seed: this.seed,
       rngState: this.rng.getState(),
       day: this.day,
-      time: this.phase === 'tower' ? DINNER : this.time,
-      phase: this.phase === 'tower' ? 'town' : this.phase,
+      time: this.phase === 'tower' && !climb ? DINNER : this.time,
+      phase: this.phase === 'tower' && !climb ? 'town' : this.phase,
+      climb,
       town: this.town,
       people: this.people,
       playerId: this.playerId,
@@ -2141,6 +2164,11 @@ export class World {
       if (w.town.reserve < levelThreshold(w.town.level)) w.town.reserve += levelThreshold(w.town.level);
     }
     w.party = [w.playerId];
+    // A save made mid-fight goes straight back into it. If it can't be rebuilt, you are home for dinner.
+    if (w.phase === 'tower') {
+      const c = d.climb as Parameters<World['climbFromSave']>[0] | null | undefined;
+      if (!c || !w.climbFromSave(c)) { w.phase = 'town'; w.time = Math.max(w.time, DINNER); }
+    }
     return w;
   }
 }
