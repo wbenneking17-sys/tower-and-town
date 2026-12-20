@@ -226,13 +226,16 @@ export class BattleScene extends Phaser.Scene {
       for (let x = 0; x < WIDTH; x++) {
         const px = x * TILE;
         const py = y * TILE;
-        if (b.isWall(x, y)) {
+        if (b.ground) {
+          drawGround(g, b.ground.kinds[y * WIDTH + x], px, py, x, y, b.ground.slime?.[y * WIDTH + x] ?? 0, !b.isWall(x, y));
+          if (b.isWall(x, y)) continue;
+        } else if (b.isWall(x, y)) {
           const raised = b.tempWalls.has(`${x},${y}`);
           g.fillStyle(raised ? 0x5a4a3a : band.wall[0], 1).fillRect(px, py, TILE, TILE);
           g.fillStyle(raised ? 0x7a6650 : band.wall[1], 1).fillRect(px + 4, py + 4, TILE - 8, TILE - 14);
           continue;
         }
-        g.fillStyle(band.tile[(x + y) % 2], 1).fillRect(px, py, TILE, TILE);
+        if (!b.ground) g.fillStyle(band.tile[(x + y) % 2], 1).fillRect(px, py, TILE, TILE);
         if (reach.has(`${x},${y}`)) g.fillStyle(0x4f86d0, 0.22).fillRect(px + 1, py + 1, TILE - 2, TILE - 2);
         if (sel && sel.target !== 'self' && dist(hero, { x, y }) <= sel.range) {
           g.fillStyle(0xe2b45a, 0.13).fillRect(px + 1, py + 1, TILE - 2, TILE - 2);
@@ -413,5 +416,41 @@ export class BattleScene extends Phaser.Scene {
       this.tweens.add({ targets: t, y: t.y - 26, alpha: 0, duration: 900, delay: delay + 250, onComplete: () => t.destroy() });
       delay += 140;
     }
+  }
+}
+
+/** One tile of real ground at the east gate: the town's edge, its wall and gate, and the road out toward the Spire. */
+function drawGround(g: Phaser.GameObjects.Graphics, kind: string, px: number, py: number, x: number, y: number, slime: number, open: boolean): void {
+  const T = TILE;
+  const town = kind === 'yard' || kind === 'building' || kind === 'home' || kind === 'plaza';
+  g.fillStyle(town ? 0x2a3826 : (x + y) % 2 ? 0x1f2e22 : 0x223224, 1).fillRect(px, py, T, T);
+  if (kind === 'road' || kind === 'gate' || kind === 'gap') g.fillStyle(0x4a4a3c, 1).fillRect(px, py + (kind === 'road' ? 8 : 0), T, kind === 'road' ? T - 16 : T);
+  if (kind === 'yard') g.fillStyle(0x3a3a2c, 0.6).fillRect(px, py, T, T);
+  if (kind === 'river') g.fillStyle(0x1c3448, 1).fillRect(px, py, T, T);
+  if (kind === 'wall') {
+    for (let i = 0; i < 3; i++) {
+      g.fillStyle(0x6b5236, 1).fillRect(px + (i * T) / 3 + 2, py + 8, T / 3 - 4, T - 12);
+      g.fillStyle(0x8a6a46, 1).fillTriangle(px + (i * T) / 3 + 2, py + 8, px + (i * T) / 3 + T / 6, py + 1, px + ((i + 1) * T) / 3 - 2, py + 8);
+    }
+  }
+  if (kind === 'stone') {
+    g.fillStyle(0x8a8a8a, 1).fillRect(px, py + 4, T, T - 8);
+    g.lineStyle(1, 0x5a5a5a, 0.8).strokeRect(px + 1, py + 4, T / 2 - 1, (T - 8) / 2).strokeRect(px + T / 2, py + T / 2, T / 2 - 1, (T - 8) / 2);
+  }
+  if (kind === 'gate') g.fillStyle(0x3a2c1c, 1).fillRect(px, py, 8, T).fillRect(px + T - 8, py, 8, T);
+  if (kind === 'gap') g.fillStyle(0x6b5236, 0.7).fillRect(px + 6, py + T - 16, 14, 10).fillRect(px + T - 22, py + T - 14, 16, 8);
+  if (kind === 'tree') {
+    g.fillStyle(0x000000, 0.3).fillCircle(px + T / 2 + 3, py + T / 2 + 4, 22);
+    g.fillStyle(0x1e3a24, 1).fillCircle(px + T / 2, py + T / 2, 22);
+    g.fillStyle(0x2c5232, 1).fillCircle(px + T / 2 - 6, py + T / 2 - 6, 12);
+  }
+  if (kind === 'building' || kind === 'home') {
+    g.fillStyle(0x6a5a48, 1).fillRect(px + 3, py + T * 0.4, T - 6, T * 0.6 - 3);
+    g.fillStyle(0x5a3a2a, 1).fillRect(px + 1, py + 3, T - 2, T * 0.45);
+    g.fillStyle(0xe2b45a, 0.7).fillRect(px + T / 2 - 3, py + T * 0.62, 6, 6);
+  }
+  if (kind === 'tower' || kind === 'fountain') g.fillStyle(0x2a2633, 1).fillRect(px + 2, py + 2, T - 4, T - 4);
+  if (slime > 0 && open) {
+    g.fillStyle(0x8a3fb5, slime).fillCircle(px + T / 2 + ((x * 7 + y * 3) % 9) - 4, py + T / 2 + ((x * 5 + y * 11) % 9) - 4, T * 0.48);
   }
 }

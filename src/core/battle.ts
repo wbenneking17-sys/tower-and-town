@@ -225,9 +225,18 @@ export interface BattleOptions {
   /** Fixes the floor's difficulty roll instead of rolling it (sims and tests). */
   difficulty?: number;
   /** A fight outside the tower (the palisade, the corrupted tower): these foes, no boss, beat them all. */
-  guard?: { enemies: EnemyType[] };
+  guard?: { enemies: EnemyType[]; ground?: GuardGround };
   /** Standing in the corruption's slime: each of your turns drains this share of max HP (never below 1). Slow is unused. */
   aura?: { drain: number; slow: number };
+}
+
+/** A fight on real ground (the town map at the east gate): what stands on each tile, and which tiles block. */
+export interface GuardGround {
+  /** WIDTH x HEIGHT, row by row: only for drawing. */
+  kinds: string[];
+  walls: boolean[];
+  /** How thick the slime lies on each tile, 0 to 1: only for drawing. */
+  slime?: number[];
 }
 
 /** Each floor rolls how hard it is this time: enemy HP and hit strength times 0.5 to 1.25. */
@@ -353,6 +362,8 @@ export class Battle {
   /** A fight outside the tower: win by beating every foe. */
   readonly guard: boolean;
   readonly aura: { drain: number; slow: number } | null;
+  /** The real ground this fight is on, if it is on the town map. */
+  readonly ground: GuardGround | null;
   readonly party: Hero[];
   readonly rng: Rng;
   readonly trip: Trip;
@@ -390,9 +401,10 @@ export class Battle {
     this.difficulty = opts.difficulty ?? rollDifficulty(seed);
     this.guard = !!opts.guard;
     this.aura = opts.aura ?? null;
+    this.ground = opts.guard?.ground ?? null;
     this.trip = opts.trip ?? newTrip();
     this.heroOpts = this.party.map((_, i) => opts.heroes?.[i] ?? {});
-    const layout = opts.guard ? generateGuardLayout(opts.guard.enemies, this.rng) : generateLayout(floor, this.rng);
+    const layout = opts.guard ? generateGuardLayout(opts.guard.enemies, this.rng, opts.guard.ground) : generateLayout(floor, this.rng);
     this.walls = layout.walls;
     this.startOrb = layout.start;
     this.units = [];
@@ -1588,11 +1600,12 @@ const EVENT_TEXT: Record<FloorEvent, string> = {
 };
 
 /** The ground outside the palisade at night: sparse cover, the defenders on the left, foes coming from the right. */
-export function generateGuardLayout(types: EnemyType[], rng: Rng): Layout {
+export function generateGuardLayout(types: EnemyType[], rng: Rng, ground?: GuardGround): Layout {
   for (let attempt = 0; attempt < 50; attempt++) {
-    const walls = new Array<boolean>(WIDTH * HEIGHT).fill(false);
+    const walls = ground ? [...ground.walls] : new Array<boolean>(WIDTH * HEIGHT).fill(false);
     const start = { x: 0, y: Math.floor(HEIGHT / 2) };
-    for (let y = 0; y < HEIGHT; y++) for (let x = 3; x < WIDTH - 2; x++) if (rng.chance(0.07)) walls[y * WIDTH + x] = true;
+    if (!ground) for (let y = 0; y < HEIGHT; y++) for (let x = 3; x < WIDTH - 2; x++) if (rng.chance(0.07)) walls[y * WIDTH + x] = true;
+    walls[start.y * WIDTH + start.x] = false;
     const open = (x: number, y: number) => x >= 0 && y >= 0 && x < WIDTH && y < HEIGHT && !walls[y * WIDTH + x];
     const seen = new Set<string>([`${start.x},${start.y}`]);
     const queue: Point[] = [start];
@@ -1603,6 +1616,8 @@ export function generateGuardLayout(types: EnemyType[], rng: Rng): Layout {
         if (open(nx, ny) && !seen.has(`${nx},${ny}`)) { seen.add(`${nx},${ny}`); queue.push({ x: nx, y: ny }); }
       }
     }
+    // Real ground is what it is: nooks the fight can't reach just stay empty.
+    if (ground) for (let i = 0; i < walls.length; i++) if (!walls[i] && !seen.has(`${i % WIDTH},${Math.floor(i / WIDTH)}`)) walls[i] = true;
     let openCount = 0;
     for (let i = 0; i < walls.length; i++) if (!walls[i]) openCount++;
     if (seen.size !== openCount) continue;
