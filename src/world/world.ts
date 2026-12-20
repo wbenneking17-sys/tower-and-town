@@ -363,7 +363,9 @@ const STRANGER_NAMES = {
 function gearScore(i: Item | undefined): number {
   if (!i) return 0;
   const s = i.stats;
-  return (s.dmg ?? 0) * 2 + (s.def ?? 0) + (s.hp ?? 0) * 0.5 + (s.magic ?? 0) * 1.5 + (s.mp ?? 0) * 0.3 + (s.dodge ?? 0) * 0.5 + (s.hit ?? 0) * 50 + (s.crit ?? 0) * 50;
+  const score = (s.dmg ?? 0) * 2 + (s.def ?? 0) + (s.hp ?? 0) * 0.5 + (s.magic ?? 0) * 1.5 + (s.mp ?? 0) * 0.3 + (s.dodge ?? 0) * 0.5 + (s.hit ?? 0) * 50 + (s.crit ?? 0) * 50;
+  // A set piece's ability tweak, and the pull of finishing the set, are worth a little more than raw stats.
+  return i.set ? score * 1.15 : score;
 }
 
 /** Class tends to follow personality: the brave and protective guard, the curious study light. */
@@ -638,7 +640,7 @@ export class World {
       const item = hero.inventory.find((i) => i.id === what.itemId);
       if (!item) return 'That item is not in your bag.';
       discard(hero, item.id);
-      if (p.hero && canEquip(p.hero, item) && gearScore(item) > gearScore(p.hero.equipment[item.slot])) {
+      if (p.hero && canEquip(p.hero, item) && this.willWear(p, item) && gearScore(item) > gearScore(p.hero.equipment[item.slot])) {
         p.hero.inventory.push(item);
         equip(p.hero, item.id);
       } else {
@@ -2261,11 +2263,17 @@ export class World {
     for (const p of this.townsfolk()) for (const id of crew) if (id !== p.id) adjustFeeling(p, id, Math.min(3, total / 100));
   }
 
+  /** Cursed gear tempts only the reckless, and only half the time. Careful and calculated heroes never put it on. */
+  private willWear(p: Person, item: Item): boolean {
+    if (!item.curse) return true;
+    return riskStyle(p) === 'reckless' && this.rng.chance(0.5);
+  }
+
   /** A non-player hero keeps upgrades, sells a greedy share, and deposits the rest. */
   private cashIn(p: Person, crew: string[]): { deposited: number; sold: number } {
     const hero = p.hero!;
     for (const item of [...hero.inventory]) {
-      if (canEquip(hero, item) && gearScore(item) > gearScore(hero.equipment[item.slot]) * 1.05) equip(hero, item.id);
+      if (canEquip(hero, item) && this.willWear(p, item) && gearScore(item) > gearScore(hero.equipment[item.slot]) * 1.05) equip(hero, item.id);
     }
     const keepShare = p.personality.greed > 0.6 ? 0.4 : p.personality.warmth > 0.7 && p.personality.greed < 0.3 ? 0 : 0.1;
     // Even the greediest hero brings an Artifact home to the fountain.

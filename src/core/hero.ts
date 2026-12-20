@@ -1,5 +1,5 @@
-import { isRangedWeapon } from './items';
-import type { Item, Slot, Stats } from './types';
+import { CURSE_HP_CUT, SETS, describeCurseGoal, isLocked, isRangedWeapon } from './items';
+import type { CursePenalty, Item, SetId, SetTweak, Slot, Stats } from './types';
 import { INVENTORY_SLOTS, SLOTS, ZERO_STATS } from './types';
 
 export type HeroClassId = 'bulwark' | 'lumen';
@@ -119,8 +119,51 @@ export function totalStats(hero: Hero): Stats {
     }
     for (const e of item.effects ?? []) if (e.kind === 'extraMove') s.move += 0.1 * e.amount;
   }
+  if (hasCurse(hero, 'maxHp')) s.hp = Math.max(1, Math.round(s.hp * (1 - CURSE_HP_CUT)));
   s.hit = Math.min(0.99, s.hit);
   return s;
+}
+
+/** How many pieces of a set the hero wears. */
+export function setCount(hero: Hero, set: SetId): number {
+  return SLOTS.filter((sl) => hero.equipment[sl]?.set === set).length;
+}
+
+/** The set tweaks a hero has from worn pieces, plus the full-set power with all five. */
+export function heroTweaks(hero: Hero): Set<SetTweak> {
+  const out = new Set<SetTweak>();
+  const def = Object.values(SETS).find((d) => d.classId === hero.classId);
+  for (const sl of SLOTS) {
+    const it = hero.equipment[sl];
+    if (!it?.set || it.set !== def?.id) continue;
+    for (const e of it.effects) if (e.kind === 'setTweak') out.add(e.tweak);
+  }
+  if (def && setCount(hero, def.id) >= 5) out.add(def.full);
+  return out;
+}
+
+/** A worn cursed item carries this penalty. */
+export function hasCurse(hero: Hero, penalty: CursePenalty): boolean {
+  return SLOTS.some((sl) => hero.equipment[sl]?.curse?.penalty === penalty);
+}
+
+/**
+ * Counts a boss kill or a cleared floor toward each worn curse. Returns lines for curses that just lifted.
+ */
+export function advanceCurses(hero: Hero, goal: 'bosses' | 'floors'): string[] {
+  const out: string[] = [];
+  for (const sl of SLOTS) {
+    const it = hero.equipment[sl];
+    if (!it?.curse || it.curse.goal !== goal || it.curse.progress >= it.curse.need) continue;
+    it.curse.progress += 1;
+    if (it.curse.progress >= it.curse.need) out.push(`The curse on ${hero.name}'s ${it.name} lifts. It can come off now.`);
+  }
+  return out;
+}
+
+/** Why a locked cursed item won't come off. */
+export function lockedReason(item: Item): string {
+  return item.curse ? `${item.name} is cursed and won't come off until you ${describeCurseGoal(item.curse)}.` : `${item.name} won't come off.`;
 }
 
 /** Tiles per move. Casters are a step slower than fighters. */
@@ -134,6 +177,8 @@ export function basicAttackRange(hero: Hero): number {
 
 export function canEquip(hero: Hero, item: Item): boolean {
   if (item.rarity === 'artifact') return false;
+  if (item.set && SETS[item.set].classId !== hero.classId) return false;
+  if (isLocked(hero.equipment[item.slot])) return false;
   return item.floor <= heroLevel(hero);
 }
 
@@ -145,6 +190,11 @@ export function equip(hero: Hero, itemId: string): InvResult {
   if (idx < 0) return { ok: false, reason: 'Item is not in your bag.' };
   const item = hero.inventory[idx];
   if (item.rarity === 'artifact') return { ok: false, reason: 'Artifacts are not worn. Take them to the fountain.' };
+  if (item.set && SETS[item.set].classId !== hero.classId) {
+    return { ok: false, reason: `Only a ${SETS[item.set].classId === 'bulwark' ? 'Bulwark' : 'Lumen'} can wear ${item.name}.` };
+  }
+  const worn = hero.equipment[item.slot];
+  if (worn && isLocked(worn)) return { ok: false, reason: lockedReason(worn) };
   if (!canEquip(hero, item)) {
     return { ok: false, reason: `You need level ${item.floor} to wear this (you are level ${heroLevel(hero)}).` };
   }
@@ -158,6 +208,7 @@ export function equip(hero: Hero, itemId: string): InvResult {
 export function unequip(hero: Hero, slot: Slot): InvResult {
   const item = hero.equipment[slot];
   if (!item) return { ok: false, reason: 'Nothing equipped there.' };
+  if (isLocked(item)) return { ok: false, reason: lockedReason(item) };
   if (hero.inventory.length >= bagLimit(hero)) return { ok: false, reason: 'Your bag is full.' };
   delete hero.equipment[slot];
   hero.inventory.push(item);

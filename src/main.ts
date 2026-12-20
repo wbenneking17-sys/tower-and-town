@@ -1,7 +1,7 @@
 import Phaser from 'phaser';
 import type { AbilityDef, Hero } from './core/hero';
-import { CLASSES, MAX_POTIONS, bagLimit, canEquip, equip, heroLevel, totalStats, unequip, discard } from './core/hero';
-import { RARITY_LABEL, describeEffect, rarityOf } from './core/items';
+import { CLASSES, MAX_POTIONS, bagLimit, canEquip, equip, hasCurse, heroLevel, setCount, totalStats, unequip, discard } from './core/hero';
+import { RARITY_LABEL, SETS, describeCurseGoal, describeEffect, describePenalty, describeTweak, isLocked, rarityOf } from './core/items';
 import { uniqueDef } from './core/uniques';
 import { Battle, PLATE_TURNS } from './core/battle';
 import { bandOf, difficultyFeel, enemyStats, mitigate } from './core/battle';
@@ -35,6 +35,8 @@ let selectedIds = new Set<string>();
 let bagOpen = false;
 let overlay: 'gear' | 'journal' | 'report' | null = null;
 let confirmNewGame = false;
+/** A cursed item the player has been warned about once; equipping it again puts it on. */
+let cursedWarned: string | null = null;
 let tripSummary: string[] = [];
 
 // ---------- saving ----------
@@ -209,6 +211,18 @@ function showTooltip(item: Item, ev: MouseEvent, hero: Hero | null, extra?: stri
     el('div', { class: 'muted' }, rarityOf(item) === 'artifact' ? `Artifact | Value ${item.value} | Floor ${item.floor}` : `${RARITY_LABEL[rarityOf(item)]} ${SLOT_LABELS[item.slot].toLowerCase()} | Value ${item.value} | Floor ${item.floor}`),
     ...itemLines(item).map((l) => el('div', {}, l)),
   );
+  if (item.set) {
+    const def = SETS[item.set];
+    const worn = hero && hero.classId === def.classId ? ` (${setCount(hero, def.id)} of 5 worn)` : '';
+    tooltip.append(
+      el('div', { class: 'r-set' }, `Set piece of ${def.name}${worn}`),
+      el('div', { class: 'muted' }, `All five: ${describeTweak(def.full)}. ${def.classId === 'bulwark' ? 'Bulwark' : 'Lumen'} only.`),
+    );
+  }
+  if (item.curse) {
+    tooltip.append(el('div', { class: 'r-cursed' }, describePenalty(item.curse.penalty)));
+    tooltip.append(el('div', { class: 'muted' }, isLocked(item) ? `Cursed: once on, it won't come off until you ${describeCurseGoal(item.curse)}.` : 'The curse has lifted: it comes off, but the penalty stays while worn.'));
+  }
   if (rarityOf(item) === 'artifact') tooltip.append(el('div', { class: 'muted' }, 'Not worn. Its worth seeps into the fountain, a level a day at most.'));
   else if (hero && !canEquip(hero, item)) tooltip.append(el('div', { class: 'muted' }, `Needs level ${item.floor}`));
   const lore = uniqueDef(item.uniqueId)?.lore;
@@ -730,6 +744,13 @@ function renderGear(): void {
       render();
     }, { cls: 'small primary', disabled: !sel.length }),
     button('Equip', () => {
+      if (one!.curse && isLocked(one!) && cursedWarned !== one!.id) {
+        cursedWarned = one!.id;
+        message = `${one!.name} is cursed: ${describePenalty(one!.curse.penalty).toLowerCase()}, and once on it won't come off until you ${describeCurseGoal(one!.curse)}. Press Equip again to put it on.`;
+        render();
+        return;
+      }
+      cursedWarned = null;
       const res = equip(hero, one!.id);
       message = res.ok ? `Equipped ${one!.name}.` : res.reason;
       selectedIds.clear();
@@ -759,7 +780,7 @@ function renderGear(): void {
         el('span', { class: 'name' }, item ? item.name : '(empty)'),
       );
       if (item) {
-        withTooltip(node, item, hero, 'Click to unequip');
+        withTooltip(node, item, hero, isLocked(item) ? 'Cursed: it won\'t come off yet' : 'Click to unequip');
         node.addEventListener('click', () => {
           const res = unequip(hero, slot);
           message = res.ok ? '' : res.reason;
@@ -1301,6 +1322,13 @@ function battleBag(b: Battle): HTMLElement {
     const cur = hero.equipment[item.slot];
     const btn = button(`${item.name} · ${SLOT_LABELS[item.slot]}`, () => {
       message = '';
+      if (item.curse && isLocked(item) && cursedWarned !== item.id) {
+        cursedWarned = item.id;
+        message = `${item.name} is cursed (${describePenalty(item.curse.penalty).toLowerCase()}) and won't come off until you ${describeCurseGoal(item.curse)}. Click it again to put it on.`;
+        render();
+        return;
+      }
+      cursedWarned = null;
       act(() => {
         const res = b.heroEquip(item.id);
         if (!res.ok) message = res.reason;
@@ -1332,8 +1360,8 @@ function potionRow(b: Battle): HTMLElement | string {
   if (!pot || pot.heal + pot.mana === 0) return '';
   const h = b.heroUnit();
   return el('div', { class: 'row' },
-    pot.heal ? button(`Healing potion (${pot.heal})`, () => { message = ''; act(() => b.drinkPotion('heal')); }, { cls: 'small', disabled: h.acted, title: 'Restore 40% HP. Uses your Action.' }) : '',
-    pot.mana ? button(`Mana potion (${pot.mana})`, () => { message = ''; act(() => b.drinkPotion('mana')); }, { cls: 'small', disabled: h.acted, title: 'Restore 40% MP. Uses your Action.' }) : '',
+    pot.heal ? button(`Healing potion (${pot.heal})`, () => { message = ''; act(() => b.drinkPotion('heal')); }, { cls: 'small', disabled: h.acted || hasCurse(b.hero, 'noPotions'), title: hasCurse(b.hero, 'noPotions') ? 'A curse keeps you from drinking.' : 'Restore 40% HP. Uses your Action.' }) : '',
+    pot.mana ? button(`Mana potion (${pot.mana})`, () => { message = ''; act(() => b.drinkPotion('mana')); }, { cls: 'small', disabled: h.acted || hasCurse(b.hero, 'noPotions'), title: hasCurse(b.hero, 'noPotions') ? 'A curse keeps you from drinking.' : 'Restore 40% MP. Uses your Action.' }) : '',
   );
 }
 
