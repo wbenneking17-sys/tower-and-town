@@ -79,8 +79,8 @@ export const NIGHT_DIFFICULTY = 0.6;
 
 /** Chance something comes at the town tonight. */
 export function threatChance(level: number, nightsUnguarded: number, reserve: number, townGuards: number): number {
-  const base = 0.25 + 0.03 * Math.max(0, level - 1) + 0.04 * Math.min(5, nightsUnguarded) + Math.min(0.1, reserve / (5000 * Math.max(1, level)));
-  return Math.min(0.7, base * (1 - Math.min(0.3, 0.12 * townGuards)));
+  const base = 0.3 + 0.03 * Math.max(0, level - 1) + 0.06 * Math.min(6, nightsUnguarded) + Math.min(0.15, reserve / (3000 * Math.max(1, level)));
+  return Math.min(0.8, base * (1 - Math.min(0.3, 0.12 * townGuards)));
 }
 
 export interface Election {
@@ -1045,7 +1045,8 @@ export class World {
     const L = Math.max(1, this.town.level);
     if (!this.rng.chance(threatChance(L, this.nightsUnguarded, this.town.reserve, this.townGuardCount()))) return null;
     const beasts = this.rng.chance(0.25);
-    const count = 2 + Math.floor(L / 3) + (this.rng.chance(0.3) ? 1 : 0);
+    // The longer the town goes unguarded, the bolder the things outside get.
+    const count = 2 + Math.floor(L / 3) + (this.rng.chance(0.3) ? 1 : 0) + Math.min(3, Math.floor(this.nightsUnguarded / 2));
     const pool: EnemyType[] = L >= 5 ? ['gloop', 'needler', 'brute', 'shardling', 'lanternmoth'] : L >= 3 ? ['gloop', 'needler', 'brute'] : ['gloop', 'needler'];
     const enemies: EnemyType[] = [];
     for (let i = 0; i < count; i++) enemies.push(beasts && i < Math.max(1, Math.floor(count / 2)) ? 'tusker' : this.rng.pick(pool));
@@ -1117,14 +1118,14 @@ export class World {
   /** The town pays for a night no one stopped. */
   private nightDamage(threat: Threat, half: boolean): string[] {
     const lines: string[] = [];
-    const share = (0.1 + this.rng.next() * 0.15) * (half ? 0.5 : 1);
+    const share = (0.2 + this.rng.next() * 0.2) * (half ? 0.5 : 1);
     const lost = Math.round(this.town.reserve * share);
     this.town.reserve -= lost;
     lines.push(`${threat.beasts ? 'Beasts and tower things' : 'Tower things'} got inside the palisade and tore at the fountain. ${lost} Value is gone.`);
     const folk = this.townsfolk().filter((p) => isAdult(p));
-    if (folk.length && this.rng.chance(half ? 0.2 : 0.35)) {
+    if (folk.length && this.rng.chance(half ? 0.25 : 0.5)) {
       const v = this.rng.pick(folk);
-      if (this.rng.chance(half ? 0.02 : 0.04)) {
+      if (this.rng.chance(half ? 0.02 : 0.05)) {
         v.gone = 'killed';
         lines.push(`${v.name} was killed in the attack.`);
         this.notices.push(`${v.name} was killed when tower things got into ${this.town.name} in the night.`);
@@ -1146,7 +1147,7 @@ export class World {
     const watched = night.watch !== undefined;
     const heroGuarded = guards.length > 0 || watched;
     this.nightsUnguarded = heroGuarded ? 0 : this.nightsUnguarded + 1;
-    if (!heroGuarded) for (const p of this.townsfolk()) p.mood = Math.max(0, p.mood - 1);
+    if (!heroGuarded) for (const p of this.townsfolk()) p.mood = Math.max(0, p.mood - 2);
     const t = night.threat;
     const L = Math.max(1, this.town.level);
     const bounty = (who: Person[]) => {

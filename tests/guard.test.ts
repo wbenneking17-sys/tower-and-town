@@ -7,12 +7,12 @@ const threat = () => ({ ...leak, enemies: [...leak.enemies] });
 
 describe('guarding the town', () => {
   it('threats grow with level, unguarded nights and a full fountain; town guards cut them', () => {
-    expect(threatChance(1, 0, 0, 0)).toBeCloseTo(0.25, 2);
+    expect(threatChance(1, 0, 0, 0)).toBeCloseTo(0.3, 2);
     expect(threatChance(1, 3, 0, 0)).toBeGreaterThan(threatChance(1, 0, 0, 0));
     expect(threatChance(5, 0, 0, 0)).toBeGreaterThan(threatChance(1, 0, 0, 0));
     expect(threatChance(1, 0, 5000, 0)).toBeGreaterThan(threatChance(1, 0, 0, 0));
     expect(threatChance(1, 0, 0, 2)).toBeLessThan(threatChance(1, 0, 0, 0));
-    expect(threatChance(20, 5, 1e6, 0)).toBeLessThanOrEqual(0.7);
+    expect(threatChance(20, 5, 1e6, 0)).toBeLessThanOrEqual(0.8);
   });
 
   it('with two heroes, the NPC takes guard duty unless you set his assignment or take him up', () => {
@@ -38,7 +38,7 @@ describe('guarding the town', () => {
     w.night = { threat: threat() };
     const rep = w.endDay();
     expect(rep.night!.through).toBe(true);
-    expect(w.town.reserve).toBeLessThan(1000 - 100 - 50);
+    expect(w.town.reserve).toBeLessThan(1000 - 100 - 150);
     expect(w.nightsUnguarded).toBe(1);
   });
 

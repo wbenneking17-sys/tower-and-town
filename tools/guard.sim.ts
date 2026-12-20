@@ -12,19 +12,27 @@ it('night watch odds', () => {
       process.stdout.write(`${cls} starter vs ${set.join('+')}: ${Math.round(100 * win / N)}%\n`);
     }
   }
-  // 60 days, player never climbs; how do towns fare with Brannoc guarding vs not?
-  for (const mode of ['auto', 'climb'] as const) {
-    let through = 0, nights = 0, threats = 0, reserve = 0, killed = 0, fell = 0;
-    for (let s = 1; s <= 20; s++) {
+  // Two strong NPC heroes, the player stays home. Both climb, or one guards.
+  for (const mode of ['both climb', 'one guards'] as const) {
+    let through = 0, nights = 0, reserve = 0, killed = 0, fell = 0, life = 0, lvl2 = 0;
+    for (let s = 1; s <= 30; s++) {
       const w = World.create(s * 7, 'T', 'f');
-      if (mode === 'climb') w.setAssignment('brannoc', 'climb');
+      const b = w.person('brannoc');
+      const x = w.living().find((p) => p.role === 'townsfolk' && p.id !== 'dace')!;
+      (w as any).awaken(x);
+      x.hero = JSON.parse(JSON.stringify(b.hero)); x.hero!.name = x.name;
+      x.personality.courage = b.personality.courage;
+      x.feelings[b.id] = -50; // keep them from teaming up, so the comparison is clean
+      w.setAssignment('brannoc', 'climb');
+      w.setAssignment(x.id, mode === 'both climb' ? 'climb' : 'guard');
+      w.setAssignment = () => {};
       for (let d = 0; d < 60 && w.phase === 'town'; d++) {
         const r = w.endDay(); nights++;
-        if (r.night && !/quiet|Nothing came/.test(r.night.lines[0])) threats++;
         if (r.night?.through) through++;
       }
-      reserve += w.town.reserve; killed += w.people.filter((p) => p.gone === 'killed').length; fell += w.people.filter((p) => p.gone === 'fell').length;
+      reserve += w.town.reserve; life += w.town.lifetimeDeposits; if (w.town.level >= 2) lvl2++;
+      killed += w.people.filter((p) => p.gone === 'killed').length; fell += w.people.filter((p) => p.gone === 'fell').length;
     }
-    process.stdout.write(`brannoc ${mode}: threats ${(100*threats/nights).toFixed(0)}% of nights, got through ${(100*through/nights).toFixed(0)}%, avg reserve day 60 ${Math.round(reserve/20)}, killed ${killed}, heroes fell ${fell}\n`);
+    process.stdout.write(`${mode}: through ${(100*through/nights).toFixed(0)}% of nights, avg fountain day 60 ${Math.round(reserve/30)}, reached L2 ${lvl2}/30, townsfolk killed ${killed}, heroes fell ${fell}\n`);
   }
 });
