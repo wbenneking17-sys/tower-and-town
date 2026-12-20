@@ -1,6 +1,6 @@
 import type { Rng } from '../core/rng';
 import { aJob, jobName } from './jobs';
-import { feeling, feelingWord, jobFit, moodWord } from './people';
+import { feeling, feelingWord, isAdult, jobFit, moodWord } from './people';
 import type { Person } from './people';
 
 export interface TalkResult {
@@ -21,6 +21,7 @@ function greeting(p: Person, toPlayer: number): string {
 
 function moodLine(p: Person): string {
   const w = moodWord(p.mood);
+  if (!isAdult(p)) return w === 'cheerful' || w === 'content' ? `They grin up at you, full of questions about the tower.` : `They scuff at the dirt, looking ${w}.`;
   if (p.job === null && p.role === 'townsfolk') return `"No work since the slip. A body goes stale doing nothing." They seem ${w}.`;
   if (w === 'cheerful') return `They're in good spirits today.`;
   if (w === 'miserable' || w === 'low') return `They look ${w}. "It's been a hard few days."`;
