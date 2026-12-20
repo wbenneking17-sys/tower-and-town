@@ -133,6 +133,7 @@ export function basicAttackRange(hero: Hero): number {
 }
 
 export function canEquip(hero: Hero, item: Item): boolean {
+  if (item.rarity === 'artifact') return false;
   return item.floor <= heroLevel(hero);
 }
 
@@ -143,6 +144,7 @@ export function equip(hero: Hero, itemId: string): InvResult {
   const idx = hero.inventory.findIndex((i) => i.id === itemId);
   if (idx < 0) return { ok: false, reason: 'Item is not in your bag.' };
   const item = hero.inventory[idx];
+  if (item.rarity === 'artifact') return { ok: false, reason: 'Artifacts are not worn. Take them to the fountain.' };
   if (!canEquip(hero, item)) {
     return { ok: false, reason: `You need level ${item.floor} to wear this (you are level ${heroLevel(hero)}).` };
   }

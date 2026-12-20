@@ -1,6 +1,6 @@
 import { CLASSES, addToInventory, bagLimit, basicAttackRange, equip, heroLevel, moveTiles, totalStats } from './hero';
 import type { AbilityDef, Hero, InvResult } from './hero';
-import { generateItem } from './items';
+import { ARTIFACT_FLOOR, artifactChance, generateArtifact, generateItem } from './items';
 import { Rng } from './rng';
 import type { Item, Stats } from './types';
 import { SLOTS, ZERO_STATS } from './types';
@@ -104,6 +104,8 @@ export interface Chest {
   x: number;
   y: number;
   opened: boolean;
+  /** The boss that left it, for naming an Artifact after it. */
+  boss?: string;
 }
 
 /**
@@ -1110,7 +1112,7 @@ export class Battle {
       this.bossDefeated = true;
       this.telegraph = [];
       this.tempWalls.clear();
-      this.chest = { x: dead.x, y: dead.y, opened: false };
+      this.chest = { x: dead.x, y: dead.y, opened: false, boss: dead.name };
       this.bossOrb = this.orbSpotNear(dead);
       this.push({ kind: 'info', text: `The boss falls! A chest appears, and the boss orb glows. Step on the orb to clear Floor ${this.floor}.` });
       for (const e of this.enemies()) e.awake = false;
@@ -1177,6 +1179,8 @@ export class Battle {
       this.push({ kind: 'info', text: `${h.name} opens the Floor ${this.floor} Boss Chest.` });
       const items = [generateItem(this.floor, this.rng, { better: 0.4 }), generateItem(this.floor, this.rng, { better: 0.4 })];
       if (this.rng.chance(0.5)) items.push(generateItem(this.floor, this.rng, { min: 'rare', better: 0.2 }));
+      // From floor 40, now and then the chest holds an Artifact in the boss's likeness.
+      if (this.floor >= ARTIFACT_FLOOR && this.rng.chance(artifactChance(this.floor))) items.push(generateArtifact(this.floor, this.rng, this.chest.boss));
       this.giveLoot(hero, items, this.rng.int(5, 10) + this.floor * 3);
     }
     // The vault opens once its guardian is down.

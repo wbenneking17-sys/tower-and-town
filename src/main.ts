@@ -186,10 +186,11 @@ function itemLines(item: Item): string[] {
 function showTooltip(item: Item, ev: MouseEvent, hero: Hero | null, extra?: string): void {
   tooltip.replaceChildren(
     el('div', { class: `t-name ${rc(item)}` }, item.name),
-    el('div', { class: 'muted' }, `${RARITY_LABEL[rarityOf(item)]} ${SLOT_LABELS[item.slot].toLowerCase()} | Value ${item.value} | Floor ${item.floor}`),
+    el('div', { class: 'muted' }, rarityOf(item) === 'artifact' ? `Artifact | Value ${item.value} | Floor ${item.floor}` : `${RARITY_LABEL[rarityOf(item)]} ${SLOT_LABELS[item.slot].toLowerCase()} | Value ${item.value} | Floor ${item.floor}`),
     ...itemLines(item).map((l) => el('div', {}, l)),
   );
-  if (hero && !canEquip(hero, item)) tooltip.append(el('div', { class: 'muted' }, `Needs level ${item.floor}`));
+  if (rarityOf(item) === 'artifact') tooltip.append(el('div', { class: 'muted' }, 'Not worn. Its worth seeps into the fountain, a level a day at most.'));
+  else if (hero && !canEquip(hero, item)) tooltip.append(el('div', { class: 'muted' }, `Needs level ${item.floor}`));
   if (extra) tooltip.append(el('div', { class: 'muted' }, extra));
   tooltip.hidden = false;
   moveTooltip(ev);
@@ -670,7 +671,7 @@ function renderGear(): void {
   for (let i = 0; i < Math.max(INVENTORY_SLOTS, hero.inventory.length); i++) {
     const item = hero.inventory[i];
     if (!item) { bag.append(el('div', { class: 'slot empty' }, '')); continue; }
-    const locked = !canEquip(hero, item);
+    const locked = !canEquip(hero, item) && rarityOf(item) !== 'artifact';
     const node = el('div', { class: `slot${rb(item)}${locked ? ' locked' : ''}${selectedIds.has(item.id) ? ' sel' : ''}` },
       el('div', { class: 'name' }, item.name),
       el('div', { class: 'muted' }, `F${item.floor} · V${item.value}`),
@@ -824,7 +825,7 @@ function renderTownSide(): void {
       el('h2', {}, `${w.town.name} · level ${L}`),
       el('span', { class: 'pill' }, `Day ${w.day} · ${w.clock()}`),
     ),
-    el('div', { class: 'small' }, `Fountain ${w.town.reserve} Value · upkeep ${dues} a night`),
+    el('div', { class: 'small' }, `Fountain ${w.town.reserve} Value${w.town.seeping ? ` (+${w.town.seeping} from an Artifact, seeping in)` : ''} · upkeep ${dues} a night`),
     bar('gold', Math.max(0, w.town.reserve - floor), next - floor),
     el('div', { class: 'tiny' }, `Level ${L + 1} at ${next} Value in the fountain${L > 1 ? `; it falls to level ${L - 1} below ${floor}` : L === 1 ? '; it falls to level 0 only if the fountain empties' : ''}. Heroes: ${w.heroes().length} (the town needs more than ${L}).`),
     L > 0 && w.town.reserve - dues < floor ? el('div', { class: 'warn' }, L === 1 ? `Tonight's upkeep empties the fountain. Deposit before night or the town falls to level 0.` : `Tonight's upkeep takes the fountain below ${floor}. Deposit before night or the town drops to level ${L - 1}.`) : '',
@@ -1024,7 +1025,7 @@ function services(w: World, defId: string): HTMLElement | string {
     case 'blacksmith': {
       if (w.workerSkill('blacksmith', 'smith') === null) { closed('a smith'); break; }
       box.append(el('h3', {}, 'Improve gear (once per item, 1h)'));
-      const items = [...SLOTS.map((sl) => hero.equipment[sl]), ...hero.inventory].filter((i): i is Item => !!i && !i.improved);
+      const items = [...SLOTS.map((sl) => hero.equipment[sl]), ...hero.inventory].filter((i): i is Item => !!i && !i.improved && i.rarity !== 'artifact');
       if (!items.length) box.append(el('div', { class: 'tiny' }, 'Nothing left to improve.'));
       for (const item of items.slice(0, 10)) {
         const cost = w.improveCost(item);

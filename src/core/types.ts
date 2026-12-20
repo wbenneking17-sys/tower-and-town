@@ -28,8 +28,11 @@ export const SLOT_LABELS: Record<Slot, string> = {
   hands: 'Hands',
 };
 
-export type Rarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary';
+/** Gear tiers, plus Artifacts: boss-chest treasures with no stats, worth a fortune at the fountain. */
+export type Rarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary' | 'artifact';
+/** The tiers gear rolls from. Artifacts never roll this way; they come only from boss chests. */
 export const RARITIES: readonly Rarity[] = ['common', 'uncommon', 'rare', 'epic', 'legendary'];
+export const ALL_RARITIES: readonly Rarity[] = [...RARITIES, 'artifact'];
 
 export type Element = 'fire' | 'lightning' | 'frost';
 
