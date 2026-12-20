@@ -63,3 +63,26 @@ describe('the spreading slime', () => {
     expect(w.slime()).toBeLessThan(2);
   });
 });
+
+describe('fleeing the slime', () => {
+  it('nobody flees while the slime is far; some may at the doorstep; many more once it is in the streets; heroes never', () => {
+    const w = World.create(7, 'Tamsin', 'f');
+    expect(w.anyoneFleesTonight()).toBe(0);
+    w.corrupt.slime = w.corrupt.hours - 0.5;
+    const door = w.anyoneFleesTonight();
+    expect(door).toBeGreaterThan(0);
+    expect(door).toBeLessThan(0.15);
+    w.corrupt.slime = w.corrupt.hours + 0.2;
+    expect(w.anyoneFleesTonight()).toBeGreaterThan(door * 3);
+    expect(w.fleeChance(w.person('brannoc'))).toBe(0);
+  });
+
+  it('someone who flees takes their household', () => {
+    const w = World.create(7, 'Tamsin', 'f');
+    w.corrupt.slime = w.corrupt.hours + 1;
+    const before = w.living().filter((p) => p.role === 'townsfolk').length;
+    for (let i = 0; i < 30; i++) (w as unknown as { fleeTheSlime(b: string): void }).fleeTheSlime('inTown');
+    expect(w.living().filter((p) => p.role === 'townsfolk').length).toBeLessThan(before);
+    expect(w.notices.some((n) => /left .* in the night/.test(n))).toBe(true);
+  });
+});

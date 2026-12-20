@@ -118,6 +118,8 @@ export const SLIME_START = 1;
 export function slimeSpread(age: number, unraidedDays: number): number {
   return (0.12 + 0.06 * towerStage(age)) * (unraidedDays > 20 ? 1.5 : 1);
 }
+/** Per adult townsperson per night, before courage and mood: the chance they flee the slime. */
+export const SLIME_FLEE = { doorstep: 0.005, inTown: 0.04 };
 /** With nothing in its fountain to resist, the slime races over a town at least this fast. */
 export const SLIME_UNRESISTED = 0.3;
 /** The fountain pushes the slime back in a circle this many hours of road around town, wider at each level. */
@@ -1583,6 +1585,30 @@ export class World {
     return Math.max(1, Math.ceil((c.hours - this.slime()) / rate - 1e-9));
   }
 
+  /** Tonight's chance that one adult townsperson packs up and flees the slime (heroes never do). */
+  fleeChance(p: Person, band: SlimeBand = this.slimeBand()): number {
+    if (p.isPlayer || p.gone || p.role !== 'townsfolk' || !isAdult(p)) return 0;
+    const base = band === 'inTown' ? SLIME_FLEE.inTown : band === 'doorstep' ? SLIME_FLEE.doorstep : 0;
+    return base * (1.6 - p.personality.courage) * (p.mood < 30 ? 1.5 : 1);
+  }
+  /** Chance that at least one household flees tonight, for the town panel. */
+  anyoneFleesTonight(): number {
+    return 1 - this.living().reduce((q, p) => q * (1 - this.fleeChance(p)), 1);
+  }
+  /** With the slime close, some townsfolk lose their nerve and leave, taking their spouse and children with them. */
+  private fleeTheSlime(band: SlimeBand): void {
+    for (const p of this.living()) {
+      if (p.gone || !this.rng.chance(this.fleeChance(p, band))) continue;
+      const household = [p, ...this.living().filter((o) => o !== p && !o.isPlayer && o.role !== 'hero' && (o.bonds[p.id] === 'spouse' || p.bonds[o.id] === 'spouse' || (o.parents?.includes(p.id) && !isAdult(o))))];
+      for (const o of household) { o.gone = 'left'; if (o.workplace) o.workplace = null; }
+      const names = household.map((o) => o.name.split(' ')[0]);
+      const who = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : p.name;
+      this.notices.push(`${who} couldn't stand the wrongness of the slime any longer and left ${this.town.name} in the night.`);
+      this.moments.push({ day: this.day, time: this.time, text: `${who} fled the slime.`, who: household.map((o) => o.id), big: household.length > 1 });
+    }
+    this.dropOrphanJobs();
+  }
+
   /** The corruption grows over the ground and trees like a purple slime, thicker where it has been longest.
    *  The fountain pushes it back in a circle that widens with the town's level. A level 0 town offers no
    *  resistance, and once the slime reaches its fountain a heart grows there. */
@@ -1607,6 +1633,7 @@ export class World {
     const band = this.slimeBand();
     const sick = band === 'inTown' ? 3 : band === 'doorstep' ? 1 : 0;
     if (sick) for (const p of this.townsfolk()) if (!p.gone) p.mood = Math.max(25, p.mood - sick);
+    if (!c.cleansed) this.fleeTheSlime(band);
     if (band !== c.slimeBand) {
       const closer = ['far', 'horizon', 'doorstep', 'inTown'].indexOf(band) > ['far', 'horizon', 'doorstep', 'inTown'].indexOf(c.slimeBand ?? 'far');
       const msg: Record<SlimeBand, string> = {

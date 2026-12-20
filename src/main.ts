@@ -536,7 +536,9 @@ function slimeRoad(w: World): HTMLElement {
     : band === 'horizon' ? `A thin purple sheen on the far fields and trees, ${away.toFixed(1)} hours out.`
     : `The slime covers the land around the Spire, ${away.toFixed(1)} hours from town.`;
   const hold = w.town.level > 0 ? ` The fountain holds it ${pushRadius(w.town.level).toFixed(2).replace(/\.?0+$/, '')} hours out.` : w.heart ? '' : ` Nothing holds it back: the fountain in about ${w.slimeNightsToFountain()} night${w.slimeNightsToFountain() === 1 ? '' : 's'}.`;
-  return el('div', { class: 'stack tight' }, road, el('div', { class: 'tiny' }, text + hold + ' It drains HP from any hero who fights inside it, harder where it is thick.'));
+  const flee = w.anyoneFleesTonight();
+  const fear = flee > 0 ? el('div', { class: 'warn' }, `Folk are frightened: about a ${Math.max(1, Math.round(flee * 100))}% chance a household flees tonight.`) : '';
+  return el('div', { class: 'stack tight' }, road, el('div', { class: 'tiny' }, text + hold + ' It drains HP from any hero who fights inside it, harder where it is thick.'), fear);
 }
 
 function renderNoHeroes(): void {
