@@ -1179,6 +1179,9 @@ function renderBattle(): void {
   } else if (b.phase === 'cleared') {
     controls.append(
       button('Leave the tower with everything', () => { finishTrip(b); render(); }, { cls: 'primary' }),
+      b.livingHeroes().length > 1 && !w.splitToday
+        ? button("Split today's finds evenly", () => { const r = w.splitFinds(); message = r.text ?? r.reason ?? ''; render(); }, { title: 'Share everything found today by Value across the party. Keeping most of it yourself sours your companions.' })
+        : '',
       doorWarning(b),
       button(`Take the door to floor ${b.floor + 1}`, () => {
         selectedAbility = null;

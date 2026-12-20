@@ -1,7 +1,7 @@
 import { smartTurn } from '../core/autoplay';
 import { Battle, newTrip } from '../core/battle';
 import type { HeroOptions, Trip } from '../core/battle';
-import { CLASSES, MAX_POTIONS, canEquip, discard, equip, heroLevel, newHero, totalStats } from '../core/hero';
+import { CLASSES, MAX_POTIONS, bagLimit, canEquip, discard, equip, heroLevel, newHero, totalStats } from '../core/hero';
 import { generateItem } from '../core/items';
 import type { Hero, HeroClassId } from '../core/hero';
 import { Rng } from '../core/rng';
@@ -72,6 +72,8 @@ export interface Election {
 
 export interface ClimbReport {
   who: string;
+  /** Others who climbed with them. */
+  with?: string[];
   floors: number;
   deposited: number;
   fell: boolean;
@@ -128,6 +130,35 @@ export function heroRoom(level: number): number {
   return level + 2 + Math.floor((level * level) / 10);
 }
 
+/** Daily chance the tower sends the town a new hero while it has fewer than it needs. Grows with the town. */
+export function arrivalChance(level: number, heroes: number, stirred = false): number {
+  const base = 1 / (14 - Math.min(7, Math.max(0, level - 1)));
+  const cap = heroesNeeded(level);
+  // A soft cap: at or past what the town needs, each extra hero is far less likely, but never impossible.
+  const over = Math.max(0, heroes - cap + 1);
+  return Math.min(0.5, base * (stirred ? 3 : 1) * Math.pow(SOFT_CAP_FACTOR, over));
+}
+export const SOFT_CAP_FACTOR = 0.03;
+/** Training gained per cleared day beside a higher-level hero (0..1 in all). */
+export const TRAINING_STEP = 0.05;
+/** Mutual feeling heroes need before they team up without you. */
+export const NPC_PARTY_FEELING = 15;
+
+/** Training's edge in the tower: a little accuracy and footwork. */
+export function trainingBonus(p: Person): Partial<Stats> {
+  const t = p.training ?? 0;
+  if (t <= 0) return {};
+  return { hit: Math.round(t * 0.05 * 100) / 100, dodge: Math.round(t * 3) };
+}
+/** Days the tower stays restless after a hero falls. */
+export const STIR_DAYS = 5;
+
+const STRANGER_NAMES = {
+  f: ['Odile', 'Petra', 'Wenna', 'Ilsa', 'Corra', 'Tamsin', 'Hollis', 'Mire', 'Junia', 'Rhosyn'],
+  m: ['Aldo', 'Garrick', 'Fennel', 'Osric', 'Teo', 'Bram', 'Lorne', 'Silas', 'Edric', 'Pell'],
+  last: ['Ashdown', 'Quarrel', 'Merrow', 'Tilbury', 'Vance', 'Holloway', 'Crane', 'Wick', 'Dunmore', 'Saltash'],
+};
+
 function gearScore(i: Item | undefined): number {
   if (!i) return 0;
   const s = i.stats;
@@ -181,6 +212,10 @@ export class World {
   seenEnemies: string[] = [];
   /** Once-a-day services already used today. */
   usedToday: string[] = [];
+  /** Days left in which the tower is restless after a death (new heroes come more often). */
+  stirDays = 0;
+  /** Today's finds were split evenly across the party. */
+  splitToday = false;
 
   private constructor(seed: number) {
     this.seed = seed >>> 0;
@@ -711,6 +746,9 @@ export class World {
     const spar = p.isPlayer ? this.sparBonus() : 0;
     if (spar) b.dmg = (b.dmg ?? 0) + spar;
     if (p.hero?.classId === 'lumen' && this.workerSkill('arcaneStudy', 'researcher') !== null) b.magic = (b.magic ?? 0) + 2 * Math.max(1, this.town.level);
+    const t = trainingBonus(p);
+    if (t.hit) b.hit = (b.hit ?? 0) + t.hit;
+    if (t.dodge) b.dodge = (b.dodge ?? 0) + t.dodge;
     return b;
   }
 
@@ -753,6 +791,7 @@ export class World {
     this.trip = newTrip();
     this.tripHours = 0;
     this.climbedToday = true;
+    this.splitToday = false;
     this.climbedWith = party.map((p) => p.id);
     this.phase = 'tower';
     for (const p of party) p.hero!.bagExtra = this.workerSkill('stables', 'stablehand') !== null ? 4 : 0;
@@ -778,6 +817,7 @@ export class World {
     this.tripHours += floorHours(b.floor, this.partyLevel());
     this.dropFallenFromParty(b);
     const party = this.partyPeople();
+    this.splitToday = false;
     for (const u of b.units) if (u.kind === 'enemy' && u.enemyType && !this.seenEnemies.includes(u.enemyType)) this.seenEnemies.push(u.enemyType);
     const opts: HeroOptions[] = party.map((p) => {
       const u = b.heroUnits().find((x) => b.heroOf(x) === p.hero);
@@ -785,6 +825,30 @@ export class World {
     });
     this.battle = new Battle(party.map((p) => p.hero!), b.floor + 1, this.floorSeed(b.floor + 1), { heroes: opts, trip: this.trip! });
     return this.battle;
+  }
+
+  /** At the end of a cleared floor: share today's finds evenly by Value across the living party. */
+  splitFinds(): { ok: boolean; reason?: string; text?: string } {
+    const b = this.battle;
+    if (!b || b.phase !== 'cleared') return { ok: false, reason: 'Clear the floor first.' };
+    const heroes = b.livingHeroes().map((u) => b.heroOf(u));
+    if (heroes.length < 2) return { ok: false, reason: 'There is no one to split with.' };
+    const finds: Item[] = [];
+    for (const h of heroes) {
+      for (const it of [...h.inventory]) if (b.trip.itemIds.has(it.id)) { finds.push(it); h.inventory = h.inventory.filter((x) => x !== it); }
+    }
+    finds.sort((a, c) => c.value - a.value);
+    const share = new Map(heroes.map((h) => [h, 0]));
+    for (const it of finds) {
+      const open = heroes.filter((h) => h.inventory.length < bagLimit(h)).sort((a, c) => share.get(a)! - share.get(c)!);
+      const to = open[0] ?? heroes[0];
+      to.inventory.push(it);
+      share.set(to, share.get(to)! + it.value);
+    }
+    this.splitToday = true;
+    const others = this.partyPeople().filter((p) => !p.isPlayer && heroes.includes(p.hero!));
+    for (const o of others) adjustFeeling(o, this.playerId, 2);
+    return { ok: true, text: `You split today's finds: ${heroes.map((h) => `${h.name.split(' ')[0]} ${share.get(h)}`).join(', ')} Value.` };
   }
 
   private dropFallenFromParty(b: Battle): void {
@@ -797,6 +861,7 @@ export class World {
 
   private onFall(p: Person): void {
     p.gone = 'fell';
+    this.stirDays = STIR_DAYS;
     this.party = this.party.filter((x) => x !== p.id);
     for (const o of this.living()) {
       const f = feeling(o, p.id);
@@ -821,6 +886,24 @@ export class World {
     // Climbing together builds bonds, more so after a good day.
     const alive = climbers.filter((p) => !p.gone);
     for (const a of alive) for (const c of alive) if (a !== c) adjustFeeling(a, c.id, cleared ? 8 : 4);
+    if (cleared) this.trainParty(alive);
+    // Kept most of the finds for yourself? Your companions notice.
+    const me = alive.find((p) => p.isPlayer);
+    if (cleared && me && alive.length > 1 && !this.splitToday) {
+      const valueOf = (p: Person) => p.hero!.inventory.filter((i) => b.trip.itemIds.has(i.id)).reduce((n, i) => n + i.value, 0);
+      const total = alive.reduce((n, p) => n + valueOf(p), 0);
+      if (total > 0 && valueOf(me) / total > 1.5 / alive.length) {
+        for (const o of alive) if (o !== me) adjustFeeling(o, me.id, -Math.round(2 + o.personality.greed * 6));
+        this.notices.push(`You kept most of today's finds. ${alive.filter((o) => o !== me).map((o) => o.name.split(' ')[0]).join(' and ')} noticed.`);
+      }
+    }
+    // Companions cash in their own share at the fountain, and the whole party shares the credit.
+    const crew = alive.map((p) => p.id);
+    for (const o of alive) {
+      if (o.isPlayer || !o.hero || b.phase === 'lost') continue;
+      const { deposited } = this.cashIn(o, crew);
+      if (deposited > 0) this.notices.push(`${o.name.split(' ')[0]} deposits ${deposited} Value from today's climb.`);
+    }
     this.battle = null;
     this.trip = null;
     // Tower time counts toward age instead of the hours that passed outside.
@@ -882,86 +965,116 @@ export class World {
 
   // ---------- NPC climbs ----------
 
-  /** Heroes outside your party climb off-screen with the same rules, then deposit at the fountain. */
+  /** Heroes outside your party climb off-screen with the same rules, then deposit at the fountain. Friends team up. */
   private resolveNpcClimbs(): void {
     if (this.npcClimbsDone) return;
     this.npcClimbsDone = true;
     this.climbReports = [];
-    for (const p of this.heroes()) {
-      if (p.isPlayer || this.party.includes(p.id) || this.climbedWith.includes(p.id) || p.assignment !== 'climb' || !p.hero) continue;
-      this.climbReports.push(this.npcClimb(p));
+    const free = this.heroes().filter((p) => !p.isPlayer && !this.party.includes(p.id) && !this.climbedWith.includes(p.id) && p.assignment === 'climb' && p.hero);
+    for (const g of this.npcParties(free)) this.climbReports.push(this.npcPartyClimb(g));
+  }
+
+  /** Groups free heroes into parties of up to four who like each other enough; the rest climb alone. */
+  npcParties(free: Person[]): Person[][] {
+    const left = [...free].sort((a, c) => heroLevel(c.hero!) - heroLevel(a.hero!));
+    const groups: Person[][] = [];
+    while (left.length) {
+      const lead = left.shift()!;
+      const g = [lead];
+      for (const o of [...left]) {
+        if (g.length >= 4) break;
+        if (g.every((m) => feeling(m, o.id) >= NPC_PARTY_FEELING && feeling(o, m.id) >= NPC_PARTY_FEELING)) {
+          g.push(o);
+          left.splice(left.indexOf(o), 1);
+        }
+      }
+      groups.push(g);
     }
+    return groups;
   }
 
   npcClimb(p: Person): ClimbReport {
-    const hero = p.hero!;
-    const lvl = heroLevel(hero);
-    // Alone, heroes judge by their gear, not their level, and the cautious stay further below it.
-    const worn = SLOTS.map((s) => hero.equipment[s]?.floor ?? 0);
-    const gearLevel = Math.floor(worn.reduce((a, b) => a + b, 0) / SLOTS.length);
-    const margin = p.personality.courage >= 0.7 ? 2 : p.personality.courage >= 0.4 ? 3 : 4;
-    const comfort = Math.max(1, Math.min(lvl, gearLevel) - margin);
+    return this.npcPartyClimb([p]);
+  }
+
+  /** One hero or a party climbs off-screen. Alone, heroes judge by gear; together they dare one floor more. */
+  npcPartyClimb(group: Person[]): ClimbReport {
+    const comfortOf = (p: Person) => {
+      const hero = p.hero!;
+      const worn = SLOTS.map((s) => hero.equipment[s]?.floor ?? 0);
+      const gearLevel = Math.floor(worn.reduce((a, b) => a + b, 0) / SLOTS.length);
+      const margin = (p.personality.courage >= 0.7 ? 2 : p.personality.courage >= 0.4 ? 3 : 4) - (group.length > 1 ? 1 : 0);
+      return Math.max(1, Math.min(heroLevel(hero), gearLevel) - margin);
+    };
+    const comfort = Math.min(...group.map(comfortOf));
+    const lvl = Math.max(...group.map((p) => heroLevel(p.hero!)));
     const trip = newTrip();
-    let carry: { hp: number; mp: number } | undefined;
+    let crew = [...group];
+    let carry: Map<Person, { hp: number; mp: number }> = new Map();
     let floors = 0;
     let hours = 0;
-    let fell = false;
-    for (let f = 1; f <= comfort; f++) {
-      const b = new Battle(hero, f, this.floorSeed(f + 31), { heroes: [{ carry }], trip });
-      // Climb turn by turn. A hero alone runs for the start orb when badly hurt; it usually works.
-      const fleeAt = 0.3 + (1 - p.personality.courage) * 0.2;
+    const fallen: Person[] = [];
+    const fade = () => {
+      for (const p of crew) {
+        const hero = p.hero!;
+        for (const it of [...hero.inventory]) if (trip.itemIds.has(it.id)) discard(hero, it.id);
+        for (const slot of SLOTS) { const it = hero.equipment[slot]; if (it && trip.itemIds.has(it.id)) delete hero.equipment[slot]; }
+      }
+    };
+    for (let f = 1; f <= comfort && crew.length; f++) {
+      const b = new Battle(crew.map((p) => p.hero!), f, this.floorSeed(f + 31), {
+        heroes: crew.map((p) => ({ carry: carry.get(p), bonus: trainingBonus(p) })), trip,
+      });
+      // Climb turn by turn. Anyone badly hurt calls a retreat to the start orb; it usually works.
+      const fleeAt = (p: Person) => 0.3 + (1 - p.personality.courage) * 0.2;
       let fled = false;
       // A floor that drags on past 60 turns: they give up and walk out the start orb.
       for (let t = 0; t < 60 && b.phase === 'player'; t++) {
         smartTurn(b);
-        const u = b.heroUnit(0);
-        if (b.phase === 'player' && u.hp > 0 && u.hp < u.maxHp * fleeAt) { fled = true; break; }
+        if (b.phase !== 'player') break;
+        if (b.livingHeroes().some((u) => u.hp < u.maxHp * fleeAt(crew[u.heroIdx!]))) { fled = true; break; }
       }
       hours += floorHours(f, lvl);
+      for (const h of b.fallen) { const p = crew.find((x) => x.hero === h); if (p) fallen.push(p); }
+      if (b.phase === 'lost') { fallen.push(...crew.filter((p) => !fallen.includes(p))); crew = []; break; }
+      crew = crew.filter((p) => !fallen.includes(p));
       const stalled = !fled && b.phase === 'player';
       if (fled || stalled) {
         // Running hurt usually works; walking out of a quiet floor always does. Either way, today's finds fade.
-        if (fled && this.rng.chance(0.05)) { fell = true; break; }
-        for (const it of [...hero.inventory]) if (trip.itemIds.has(it.id)) discard(hero, it.id);
-        for (const slot of SLOTS) { const it = hero.equipment[slot]; if (it && trip.itemIds.has(it.id)) delete hero.equipment[slot]; }
+        if (fled && this.rng.chance(0.05)) { const p = this.rng.pick(crew); fallen.push(p); crew = crew.filter((x) => x !== p); }
+        fade();
         floors = 0;
         break;
       }
-      if (b.phase === 'lost') { fell = true; break; }
       if (b.phase !== 'cleared') break;
       floors = f;
-      const u = b.heroUnit(0);
-      carry = { hp: u.hp, mp: u.mp };
-      if (u.hp < u.maxHp * (0.4 + (1 - p.personality.courage) * 0.2)) break;
+      carry = new Map();
+      for (const u of b.livingHeroes()) { const p = crew.find((x) => x.hero === b.heroOf(u)); if (p) carry.set(p, { hp: u.hp, mp: u.mp }); }
+      if (fallen.length) break;
+      if (b.livingHeroes().some((u) => u.hp < u.maxHp * (0.4 + (1 - crew[u.heroIdx!]?.personality.courage) * 0.2))) break;
     }
-    p.age += (hours - OUTSIDE_HOURS) / 24;
-    const first = p.name.split(' ')[0];
-    if (fell) {
-      this.onFall(p);
-      return { who: p.id, floors, deposited: 0, fell: true, text: `${first} went up alone and did not come back.` };
+    for (const p of group) if (!fallen.includes(p)) p.age += (hours - OUTSIDE_HOURS) / 24;
+    for (const p of fallen) this.onFall(p);
+    const names = (ps: Person[]) => ps.map((p) => p.name.split(' ')[0]).join(' and ');
+    const lead = group[0];
+    const others = group.slice(1).map((p) => p.id);
+    if (!crew.length) {
+      return { who: lead.id, with: others, floors, deposited: 0, fell: true, text: group.length > 1 ? `${names(group)} went up together and none came back.` : `${names(group)} went up alone and did not come back.` };
     }
-    // Keep upgrades, then deposit (or sell) the rest, shaded by personality.
-    for (const item of [...hero.inventory]) {
-      if (canEquip(hero, item) && gearScore(item) > gearScore(hero.equipment[item.slot]) * 1.05) equip(hero, item.id);
-    }
-    const keepShare = p.personality.greed > 0.6 ? 0.4 : p.personality.warmth > 0.7 && p.personality.greed < 0.3 ? 0 : 0.1;
-    const items = [...hero.inventory].sort((a, b) => b.value - a.value);
+    // Bonds from the climb, training from the stronger, then everyone cashes in with shared credit.
+    for (const a of crew) for (const c of crew) if (a !== c) adjustFeeling(a, c.id, floors > 0 ? 8 : 4);
+    if (floors > 0) this.trainParty(crew);
+    const ids = crew.map((p) => p.id);
     let deposited = 0;
-    let sold = 0;
-    items.forEach((it, i) => {
-      if (i < Math.floor(items.length * keepShare)) {
-        sold += Math.round(it.value * 0.6);
-      } else {
-        deposited += it.value;
-      }
-    });
-    hero.inventory = [];
-    p.coins += sold;
-    this.town.reserve += deposited;
-    this.town.lifetimeDeposits += deposited;
-    this.checkRetirement(p);
-    p.mood = Math.max(0, p.mood - (floors > 0 ? 2 : 0));
-    return { who: p.id, floors, deposited, fell: false, text: floors ? `${first} climbed to floor ${floors} and deposited ${deposited} Value.` : `${first} turned back early today.` };
+    for (const p of crew) {
+      deposited += this.cashIn(p, ids).deposited;
+      this.checkRetirement(p);
+      p.mood = Math.max(0, p.mood - (floors > 0 ? 2 : 0));
+    }
+    const who = group.length > 1 ? `${names(group)} climbed together` : `${names(group)} climbed`;
+    let text = floors ? `${who} to floor ${floors} and deposited ${deposited} Value.` : `${group.length > 1 ? `${names(group)} turned` : `${names(group)} turned`} back early today.`;
+    if (fallen.length) text += ` ${names(fallen)} did not come back.`;
+    return { who: lead.id, with: others, floors, deposited, fell: fallen.includes(lead), text };
   }
 
   // ---------- fountain and gear ----------
@@ -974,8 +1087,42 @@ export class World {
     const total = items.reduce((n, i) => n + i.value, 0);
     this.town.reserve += total;
     this.town.lifetimeDeposits += total;
-    for (const p of this.townsfolk()) adjustFeeling(p, this.playerId, Math.min(3, total / 100));
+    this.creditDeposit(total, this.climbedWith.includes(this.playerId) ? this.climbedWith : [this.playerId]);
     return total;
+  }
+
+  /** The town thanks everyone who climbed for a deposit, not only the one who carried it. */
+  private creditDeposit(total: number, crew: string[]): void {
+    if (total <= 0) return;
+    for (const p of this.townsfolk()) for (const id of crew) if (id !== p.id) adjustFeeling(p, id, Math.min(3, total / 100));
+  }
+
+  /** A non-player hero keeps upgrades, sells a greedy share, and deposits the rest. */
+  private cashIn(p: Person, crew: string[]): { deposited: number; sold: number } {
+    const hero = p.hero!;
+    for (const item of [...hero.inventory]) {
+      if (canEquip(hero, item) && gearScore(item) > gearScore(hero.equipment[item.slot]) * 1.05) equip(hero, item.id);
+    }
+    const keepShare = p.personality.greed > 0.6 ? 0.4 : p.personality.warmth > 0.7 && p.personality.greed < 0.3 ? 0 : 0.1;
+    const items = [...hero.inventory].sort((a, b) => b.value - a.value);
+    let deposited = 0;
+    let sold = 0;
+    items.forEach((it, i) => {
+      if (i < Math.floor(items.length * keepShare)) sold += Math.round(it.value * 0.6);
+      else deposited += it.value;
+    });
+    hero.inventory = [];
+    p.coins += sold;
+    this.town.reserve += deposited;
+    this.town.lifetimeDeposits += deposited;
+    this.creditDeposit(deposited, crew);
+    return { deposited, sold };
+  }
+
+  /** Heroes below the strongest climber learn a little from them on a cleared day. */
+  private trainParty(ps: Person[]): void {
+    const top = Math.max(0, ...ps.map((p) => (p.hero ? heroLevel(p.hero) : 0)));
+    for (const p of ps) if (p.hero && heroLevel(p.hero) < top) p.training = Math.min(1, (p.training ?? 0) + TRAINING_STEP);
   }
 
   canSell(): boolean {
@@ -1059,6 +1206,7 @@ export class World {
       if (this.day <= GRACE_DAYS) this.notices.push(`The fountain ran dry, but ${this.town.name} holds on: new towns get ${GRACE_DAYS} days before they can lose a level (day ${this.day} of ${GRACE_DAYS}).`);
       else if (this.town.level > 0) change = this.levelDown();
     }
+    this.towerSendsHero();
     this.assignJobs();
     const departures = this.dailyPeople();
     const report: DayReport = { day: this.day, upkeep: cost, short, change, ledger, departures };
@@ -1260,18 +1408,48 @@ export class World {
       let x = this.rng.next() * total;
       let pick = cands[0];
       for (const c of cands) { x -= c.proficiency.hero ** 4; if (x <= 0) { pick = c; break; } }
-      pick.role = 'hero';
-      pick.job = 'hero';
-      pick.workplace = null;
-      pick.assignment = 'rest';
-      pick.ageLimit = this.rng.int(Math.max(years(pick) + 15, 45), 75);
-      pick.hero = newHero(pick.name, classFor(pick, this.rng));
-      pick.mood = Math.min(100, pick.mood + 20);
+      this.awaken(pick);
       out.push(pick.id);
-      this.notices.push(`${pick.name} wakes with a new menu in their mind: they are a hero now, a ${CLASSES[pick.hero.classId].name}.`);
-      this.moments.push({ day: this.day, time: this.time, text: `${pick.name} has become a hero.`, who: [pick.id], big: true });
     }
     return out;
+  }
+
+  /** A townsperson wakes up a hero. It isn't a choice: the tower decides. Their old job opens up. */
+  private awaken(pick: Person): void {
+    const was = pick.job;
+    pick.role = 'hero';
+    pick.job = 'hero';
+    pick.workplace = null;
+    pick.assignment = 'climb';
+    pick.ageLimit = this.rng.int(Math.max(years(pick) + 15, 45), 75);
+    pick.hero = newHero(pick.name, classFor(pick, this.rng));
+    pick.mood = Math.min(100, pick.mood + 20);
+    this.notices.push(`${pick.name} wakes with a new menu in their mind: they are a hero now, a ${CLASSES[pick.hero.classId].name}.${was && was !== 'hero' ? ` Their work as ${aJob(was)} is open now.` : ''}`);
+    this.moments.push({ day: this.day, time: this.time, text: `${pick.name} has become a hero.`, who: [pick.id], big: true });
+  }
+
+  /** Each night the tower may send a hero: a stranger in a flare of light, or a townsperson who wakes up changed. */
+  private towerSendsHero(): string | null {
+    const stirred = this.stirDays > 0;
+    if (this.stirDays > 0) this.stirDays -= 1;
+    if (!this.rng.chance(arrivalChance(this.town.level, this.heroes().length, stirred))) return null;
+    const cands = this.living().filter((p) => p.role === 'townsfolk' && years(p) >= 16 && years(p) <= 45);
+    if (cands.length && this.rng.chance(stirred ? 0.7 : 0.4)) {
+      const total = cands.reduce((s, p) => s + p.proficiency.hero ** 4, 0);
+      let x = this.rng.next() * total;
+      let pick = cands[0];
+      for (const c of cands) { x -= c.proficiency.hero ** 4; if (x <= 0) { pick = c; break; } }
+      this.awaken(pick);
+      return pick.id;
+    }
+    const gender: Gender = this.rng.chance(0.5) ? 'f' : 'm';
+    const name = `${this.rng.pick(STRANGER_NAMES[gender])} ${this.rng.pick(STRANGER_NAMES.last)}`;
+    const p = this.spawnHero(name, gender, false);
+    for (const o of this.living()) o.feelings[p.id] = Math.round(o.personality.warmth * 10);
+    this.people.push(p);
+    this.notices.push(`Late in the evening the tower flares, and ${name} stumbles out into ${this.town.name}: a new hero, a ${CLASSES[p.hero!.classId].name}, who remembers nothing before the light.`);
+    this.moments.push({ day: this.day, time: this.time, text: `The tower sent ${name}.`, who: [p.id], big: true });
+    return p.id;
   }
 
   // ---------- elections ----------
@@ -1355,6 +1533,8 @@ export class World {
       chest: this.chest,
       seenEnemies: this.seenEnemies,
       usedToday: this.usedToday,
+      stirDays: this.stirDays,
+      splitToday: this.splitToday,
     };
   }
 
@@ -1369,6 +1549,7 @@ export class World {
       climbReports: d.climbReports, lastReport: d.lastReport, election: d.election, pendingChoice: d.pendingChoice,
       openingSeen: d.openingSeen, notices: d.notices,
       marketStock: d.marketStock ?? [], trader: d.trader ?? null, chest: d.chest ?? [], seenEnemies: d.seenEnemies ?? [], usedToday: d.usedToday ?? [],
+      stirDays: d.stirDays ?? 0, splitToday: d.splitToday ?? false,
     });
     // Older saves could give a new hero the id of a dead one; give the dead their own ids again.
     const seen = new Set<string>();

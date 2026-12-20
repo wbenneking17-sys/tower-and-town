@@ -32,6 +32,8 @@ export interface Person {
   mood: number;
   /** For heroes and bygone heroes. */
   hero?: Hero;
+  /** 0..1: what a hero has picked up climbing beside stronger heroes. A small edge in the tower. */
+  training?: number;
   /** Heroes are born with a hidden age (in years) they will tend to retire around. */
   ageLimit: number;
   /** How this person feels about everyone else, -100..100. */
