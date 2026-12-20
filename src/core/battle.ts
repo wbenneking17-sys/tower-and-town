@@ -151,6 +151,8 @@ export interface BattleSave {
   difficulty: number;
   guard: boolean;
   aura: { drain: number; slow: number } | null;
+  /** The town-map ground under a night fight at the gate, if any. */
+  ground?: GuardGround | null;
   rngState: number;
   heroOpts: HeroOptions[];
   walls: boolean[];
@@ -457,6 +459,7 @@ export class Battle {
       difficulty: this.difficulty,
       guard: this.guard,
       aura: this.aura,
+      ground: this.ground,
       rngState: this.rng.getState(),
       heroOpts: this.heroOpts,
       walls: this.walls,
@@ -489,6 +492,7 @@ export class Battle {
       difficulty: d.difficulty,
       guard: d.guard,
       aura: d.aura,
+      ground: d.ground ?? null,
       party,
       rng: new Rng(d.rngState),
       trip,

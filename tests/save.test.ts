@@ -121,3 +121,15 @@ describe('saving mid-climb', () => {
     expect(w2.time).toBeGreaterThanOrEqual(DINNER);
   });
 });
+
+describe('saving a night watch at the gate', () => {
+  it('keeps the town ground under the fight', () => {
+    const w = make();
+    w.night = { threat: w.tonightThreat() ?? { enemies: ['husk', 'husk'], floor: 2, weak: false, beasts: true } };
+    const b = w.standWatch();
+    if (!b) return;
+    const w2 = reload(w);
+    expect(w2.battle!.ground === null).toBe(b.ground === null);
+    if (b.ground) expect(w2.battle!.ground!.walls).toEqual(b.ground.walls);
+  });
+});
