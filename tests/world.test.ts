@@ -99,6 +99,7 @@ describe('a day in town', () => {
     const w = make();
     w.town.reserve = 5000 + 100;
     w.setAssignment('brannoc', 'rest');
+    w.night = { threat: null };
     w.endDay();
     expect(w.town.level).toBe(2);
     expect(w.hasBuilding('townHall')).toBe(true);
@@ -108,6 +109,7 @@ describe('a day in town', () => {
     w.day = 8; // past the new-town grace week
     w.town.reserve = 0;
     w.setAssignment('brannoc', 'rest');
+    w.night = { threat: null };
     w.endDay();
     expect(w.town.level).toBe(1);
     expect(w.hasBuilding('townHall')).toBe(false);
@@ -119,6 +121,7 @@ describe('a day in town', () => {
       const w = make(seed);
       w.town.reserve = 5100;
       w.setAssignment('brannoc', 'rest');
+      w.night = { threat: null };
       const rep = w.endDay();
       expect(rep.change?.to).toBe(2);
       expect(rep.change!.added).toContain('townHall');
@@ -164,6 +167,8 @@ describe('the tower from town', () => {
     for (const seed of [1, 2, 3, 4, 5, 6]) {
       const w = make(seed);
       const r0 = w.town.reserve;
+      w.setAssignment('brannoc', 'climb'); // set by you, so he doesn't take guard duty
+      w.night = { threat: null };
       w.endDay();
       const rep = w.climbReports.find((c) => c.who === 'brannoc');
       expect(rep).toBeTruthy();

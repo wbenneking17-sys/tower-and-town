@@ -49,7 +49,11 @@ export interface Person {
   /** The day they last chatted with the player (talk only builds feelings once a day). */
   lastTalkDay: number;
   /** Has left town or faded away. */
-  gone?: 'left' | 'faded' | 'fell';
+  gone?: 'left' | 'faded' | 'fell' | 'killed';
+  /** Days left off work after being hurt in a night attack. */
+  injuredDays?: number;
+  /** The player set this hero's assignment (NPC heroes then won't pick guard duty on their own). */
+  assignmentSet?: boolean;
 }
 
 export function years(p: Person): number {

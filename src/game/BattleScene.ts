@@ -33,6 +33,7 @@ const ENEMY_STYLE: Record<string, { color: number; letter: string }> = {
   shard: { color: 0xc8ecf8, letter: 's' },
   lanternmoth: { color: 0xf0d878, letter: 'L' },
   burrower: { color: 0x8a6a48, letter: 'U' },
+  tusker: { color: 0x7a5a3a, letter: 'T' },
 };
 
 /** Draws the current floor from game state. All rules live in core; this only renders and forwards clicks. */

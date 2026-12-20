@@ -1,5 +1,6 @@
 import { smartTurn } from '../core/autoplay';
 import { Battle, newTrip } from '../core/battle';
+import type { EnemyType } from '../core/battle';
 import type { HeroOptions, Trip } from '../core/battle';
 import { CLASSES, MAX_POTIONS, bagLimit, canEquip, discard, equip, heroLevel, newHero, totalStats } from '../core/hero';
 import { generateItem } from '../core/items';
@@ -60,6 +61,26 @@ export interface DayReport {
   change: LevelChange | null;
   ledger: string[];
   departures: string[];
+  /** What happened at the palisade tonight. */
+  night?: { lines: string[]; through: boolean };
+}
+
+/** Something coming at the town tonight. */
+export interface Threat {
+  enemies: EnemyType[];
+  floor: number;
+  /** Small enough for townsfolk guards to handle alone. */
+  weak: boolean;
+  beasts: boolean;
+}
+
+/** Night threats are far gentler than a tower floor. */
+export const NIGHT_DIFFICULTY = 0.6;
+
+/** Chance something comes at the town tonight. */
+export function threatChance(level: number, nightsUnguarded: number, reserve: number, townGuards: number): number {
+  const base = 0.25 + 0.03 * Math.max(0, level - 1) + 0.04 * Math.min(5, nightsUnguarded) + Math.min(0.1, reserve / (5000 * Math.max(1, level)));
+  return Math.min(0.7, base * (1 - Math.min(0.3, 0.12 * townGuards)));
 }
 
 export interface Election {
@@ -95,6 +116,7 @@ export const BESTIARY: Record<string, string> = {
   shardling: 'Shardling: cracks into two quick shards when it dies. Have something left for them.',
   shard: 'Shard: a fast, fragile piece of a shardling.',
   lanternmoth: 'Lanternmoth: mends other monsters instead of attacking whenever one is hurt. Kill it first.',
+  tusker: 'River tusker: a bristled beast from the river woods. Charges far and hits hard, but its hide is thin.',
   burrower: 'Burrower: hides under the floor where nothing can touch it, then bursts up beside the least armored hero.',
 };
 
@@ -216,6 +238,14 @@ export class World {
   stirDays = 0;
   /** Today's finds were split evenly across the party. */
   splitToday = false;
+  /** Nights in a row with no hero on guard. */
+  nightsUnguarded = 0;
+  /** The NPC hero who took guard duty today on their own. */
+  guardDuty: string | null = null;
+  /** Tonight's threat, once rolled, and how your own watch went. */
+  night: { threat: Threat | null; watch?: 'quiet' | 'repelled' | 'fled' | 'lost' } | null = null;
+  /** You are fighting tonight's threat yourself. */
+  watching = false;
 
   private constructor(seed: number) {
     this.seed = seed >>> 0;
@@ -340,6 +370,7 @@ export class World {
 
   /** Working hours: 7:00 to 17:00. */
   atWork(p: Person): boolean {
+    if ((p.injuredDays ?? 0) > 0) return false;
     return !!p.job && p.job !== 'hero' && !!p.workplace && this.time >= 7 * 60 && this.time + 60 <= 17 * 60;
   }
 
@@ -463,7 +494,11 @@ export class World {
 
   setAssignment(id: string, a: Assignment): void {
     const p = this.person(id);
-    if (p.role === 'hero' && !p.isPlayer) p.assignment = a;
+    if (p.role === 'hero' && !p.isPlayer) {
+      p.assignment = a;
+      p.assignmentSet = true;
+      if (this.guardDuty === id && a !== 'guard') this.guardDuty = null;
+    }
   }
 
   // ---------- party and meals ----------
@@ -476,6 +511,7 @@ export class World {
     if (this.party.length >= 4) return { ok: false, reason: 'A party is at most four.' };
     if (feeling(p, this.playerId) < -10) return { ok: false, reason: `${p.name.split(' ')[0]} won't climb with you.` };
     this.party.push(id);
+    if (this.guardDuty === id) this.guardDuty = null;
     return { ok: true };
   }
 
@@ -876,6 +912,7 @@ export class World {
   exitTower(): void {
     const b = this.battle;
     if (!b) return;
+    if (this.watching) return this.endWatch(b);
     if (b.phase === 'cleared' || b.phase === 'player') this.tripHours += floorHours(b.floor, this.partyLevel());
     else this.tripHours += floorHours(b.floor, this.partyLevel()) * 0.6;
     const climbers = this.partyPeople();
@@ -970,8 +1007,175 @@ export class World {
     if (this.npcClimbsDone) return;
     this.npcClimbsDone = true;
     this.climbReports = [];
-    const free = this.heroes().filter((p) => !p.isPlayer && !this.party.includes(p.id) && !this.climbedWith.includes(p.id) && p.assignment === 'climb' && p.hero);
+    this.pickGuardDuty();
+    const free = this.heroes().filter((p) => !p.isPlayer && !this.party.includes(p.id) && !this.climbedWith.includes(p.id) && p.assignment === 'climb' && p.id !== this.guardDuty && p.hero);
     for (const g of this.npcParties(free)) this.climbReports.push(this.npcPartyClimb(g));
+  }
+
+  /** With two or more heroes and no one on guard, the most cautious free hero stays to protect the town. */
+  pickGuardDuty(): void {
+    if (this.guardDuty) return;
+    const heroes = this.heroes();
+    if (heroes.length < 2 || this.guards().length) return;
+    const cands = heroes.filter((p) => !p.isPlayer && !this.party.includes(p.id) && !this.climbedWith.includes(p.id) && !p.assignmentSet && p.assignment === 'climb' && p.hero);
+    if (!cands.length) return;
+    cands.sort((a, c) => a.personality.courage - c.personality.courage);
+    this.guardDuty = cands[0].id;
+  }
+
+  /** NPC heroes on guard tonight. */
+  guards(): Person[] {
+    return this.heroes().filter((p) => !p.isPlayer && !this.climbedWith.includes(p.id) && (p.assignment === 'guard' || p.id === this.guardDuty));
+  }
+
+  /** Townsfolk guards at the palisade, weighted by skill and the palisade's level. */
+  townGuardPower(): number {
+    const pal = this.building('palisade');
+    if (!pal) return 0;
+    return this.living().filter((p) => p.workplace === 'palisade' && (p.job === 'guard' || p.job === 'captain') && !(p.injuredDays ?? 0))
+      .reduce((n, p) => n + p.proficiency[p.job!] * (p.job === 'captain' ? 1.5 : 1), 0) * (0.8 + 0.2 * pal.level);
+  }
+
+  private townGuardCount(): number {
+    return this.living().filter((p) => p.workplace === 'palisade' && (p.job === 'guard' || p.job === 'captain') && !(p.injuredDays ?? 0)).length;
+  }
+
+  /** Rolls whether something comes tonight, and what. */
+  rollThreat(): Threat | null {
+    const L = Math.max(1, this.town.level);
+    if (!this.rng.chance(threatChance(L, this.nightsUnguarded, this.town.reserve, this.townGuardCount()))) return null;
+    const beasts = this.rng.chance(0.25);
+    const count = 2 + Math.floor(L / 3) + (this.rng.chance(0.3) ? 1 : 0);
+    const pool: EnemyType[] = L >= 5 ? ['gloop', 'needler', 'brute', 'shardling', 'lanternmoth'] : L >= 3 ? ['gloop', 'needler', 'brute'] : ['gloop', 'needler'];
+    const enemies: EnemyType[] = [];
+    for (let i = 0; i < count; i++) enemies.push(beasts && i < Math.max(1, Math.floor(count / 2)) ? 'tusker' : this.rng.pick(pool));
+    return { enemies, floor: L, weak: count <= 2 && !beasts, beasts };
+  }
+
+  private threatName(t: Threat): string {
+    const n = t.enemies.length;
+    return t.beasts ? `${n} things from the river woods and the tower` : `${n} things that leaked out of the tower`;
+  }
+
+  /** Stand watch tonight instead of sleeping. Returns the fight if something comes. */
+  standWatch(): Battle | null {
+    if (this.phase !== 'town' || this.climbedToday) throw new Error('Only on a day you skipped the tower.');
+    if (this.time < DINNER) this.spend(DINNER - this.time);
+    this.resolveNpcClimbs();
+    const threat = this.rollThreat();
+    this.night = { threat, watch: threat ? undefined : 'quiet' };
+    if (!threat) return null;
+    const me = this.player();
+    this.trip = newTrip();
+    this.tripHours = 0;
+    this.watching = true;
+    this.phase = 'tower';
+    this.party = [me.id];
+    this.battle = new Battle([me.hero!], threat.floor, (this.seed ^ Math.imul(this.day, 0x27d4eb2d) ^ this.rng.int(0, 0xffff)) >>> 0, {
+      guard: { enemies: threat.enemies }, difficulty: NIGHT_DIFFICULTY, heroes: [{ bonus: this.tripBonus(me) }], trip: this.trip,
+    });
+    return this.battle;
+  }
+
+  /** Ends your night watch fight. The day then ends as usual. */
+  private endWatch(b: Battle): void {
+    this.night!.watch = b.phase === 'cleared' ? 'repelled' : b.phase === 'lost' ? 'lost' : 'fled';
+    this.dropFallenFromParty(b);
+    for (const u of b.units) if (u.kind === 'enemy' && u.enemyType && !this.seenEnemies.includes(u.enemyType)) this.seenEnemies.push(u.enemyType);
+    this.battle = null;
+    this.trip = null;
+    this.watching = false;
+    this.party = [this.playerId];
+    this.phase = 'town';
+    if (this.player().gone) this.onPlayerFell();
+  }
+
+  /** NPC guards fight off-screen with the same rules as climbs. Returns whether they held. */
+  private npcDefend(guards: Person[], threat: Threat): { held: boolean; lines: string[] } {
+    const b = new Battle(guards.map((p) => p.hero!), threat.floor, (this.seed ^ Math.imul(this.day, 0x165667b1) ^ this.rng.int(0, 0xffff)) >>> 0, {
+      guard: { enemies: threat.enemies }, difficulty: NIGHT_DIFFICULTY, heroes: guards.map((p) => ({ bonus: trainingBonus(p) })),
+    });
+    let fled = false;
+    for (let t = 0; t < 60 && b.phase === 'player'; t++) {
+      smartTurn(b);
+      if (b.phase !== 'player') break;
+      if (b.livingHeroes().some((u) => u.hp < u.maxHp * 0.3)) { fled = true; break; }
+    }
+    const names = guards.map((p) => p.name.split(' ')[0]).join(' and ');
+    const fallen = guards.filter((p) => b.fallen.includes(p.hero!));
+    for (const p of fallen) this.onFall(p);
+    const alive = guards.filter((p) => !fallen.includes(p));
+    if (b.phase === 'cleared') {
+      for (const p of alive) this.cashIn(p, alive.map((x) => x.id));
+      return { held: true, lines: [`${names} met ${this.threatName(threat)} at the palisade and drove them off.`] };
+    }
+    if (b.phase === 'lost') return { held: false, lines: [`${names} fell defending the palisade.`] };
+    void fled;
+    return { held: false, lines: [`${names} had to fall back from ${this.threatName(threat)}.`] };
+  }
+
+  /** The town pays for a night no one stopped. */
+  private nightDamage(threat: Threat, half: boolean): string[] {
+    const lines: string[] = [];
+    const share = (0.1 + this.rng.next() * 0.15) * (half ? 0.5 : 1);
+    const lost = Math.round(this.town.reserve * share);
+    this.town.reserve -= lost;
+    lines.push(`${threat.beasts ? 'Beasts and tower things' : 'Tower things'} got inside the palisade and tore at the fountain. ${lost} Value is gone.`);
+    const folk = this.townsfolk().filter((p) => isAdult(p));
+    if (folk.length && this.rng.chance(half ? 0.2 : 0.35)) {
+      const v = this.rng.pick(folk);
+      if (this.rng.chance(half ? 0.02 : 0.04)) {
+        v.gone = 'killed';
+        lines.push(`${v.name} was killed in the attack.`);
+        this.notices.push(`${v.name} was killed when tower things got into ${this.town.name} in the night.`);
+        this.moments.push({ day: this.day, time: this.time, text: `${v.name} was killed in a night attack. The town buries them by the fountain.`, who: [v.id], big: true });
+        for (const o of this.living()) if (feeling(o, v.id) > 20) o.mood = Math.max(0, o.mood - 15);
+      } else {
+        v.injuredDays = 3;
+        v.mood = Math.max(0, v.mood - 10);
+        lines.push(`${v.name} was hurt and will be off work for 3 days.`);
+      }
+    }
+    return lines;
+  }
+
+  /** What happens at the palisade tonight. */
+  private resolveNight(): { lines: string[]; through: boolean } {
+    const night = this.night ?? { threat: this.rollThreat() };
+    const guards = this.guards();
+    const watched = night.watch !== undefined;
+    const heroGuarded = guards.length > 0 || watched;
+    this.nightsUnguarded = heroGuarded ? 0 : this.nightsUnguarded + 1;
+    if (!heroGuarded) for (const p of this.townsfolk()) p.mood = Math.max(0, p.mood - 1);
+    const t = night.threat;
+    const L = Math.max(1, this.town.level);
+    const bounty = (who: Person[]) => {
+      const v = 10 * L;
+      this.town.reserve += v;
+      this.town.lifetimeDeposits += v;
+      for (const f of this.townsfolk()) for (const g of who) adjustFeeling(f, g.id, 2);
+      return v;
+    };
+    if (!t) return { lines: [watched ? 'You stood watch all night. Nothing came.' : guards.length ? `${guards.map((p) => p.name.split(' ')[0]).join(' and ')} stood watch. A quiet night.` : 'A quiet night.'], through: false };
+    if (night.watch === 'repelled') return { lines: [`You drove off ${this.threatName(t)}. The town adds a bounty of ${bounty([this.player()])} Value to the fountain.`], through: false };
+    const lines: string[] = [];
+    if (night.watch === 'fled' || night.watch === 'lost') lines.push(night.watch === 'fled' ? 'You fell back behind the palisade.' : 'The watch fell.');
+    if (guards.length) {
+      const r = this.npcDefend(guards, t);
+      lines.push(...r.lines);
+      if (r.held) { lines.push(`The town adds a bounty of ${bounty(guards.filter((g) => !g.gone))} Value.`); return { lines, through: false }; }
+      lines.push(...this.nightDamage(t, true));
+      return { lines, through: true };
+    }
+    const folkGuards = this.living().filter((p) => p.workplace === 'palisade' && (p.job === 'guard' || p.job === 'captain') && !(p.injuredDays ?? 0));
+    if (t.weak && this.townGuardPower() >= 0.5 && folkGuards.length) {
+      for (const f of this.townsfolk()) for (const g of folkGuards) if (f !== g) adjustFeeling(f, g.id, 1);
+      lines.push(`${folkGuards.map((p) => p.name.split(' ')[0]).join(' and ')} held the palisade against ${this.threatName(t)}.`);
+      return { lines, through: false };
+    }
+    lines.push(`No hero stood watch when ${this.threatName(t)} came.`);
+    lines.push(...this.nightDamage(t, false));
+    return { lines, through: true };
   }
 
   /** Groups free heroes into parties of up to four who like each other enough; the rest climb alone. */
@@ -1188,6 +1392,7 @@ export class World {
     if (this.phase === 'tower') throw new Error('Finish your climb first.');
     if (this.time < DINNER) this.spend(DINNER - this.time);
     this.resolveNpcClimbs();
+    const night = this.resolveNight();
     const ledger = this.runEconomy();
     // Upkeep, then level changes.
     const cost = upkeep(this.town.level);
@@ -1209,7 +1414,7 @@ export class World {
     this.towerSendsHero();
     this.assignJobs();
     const departures = this.dailyPeople();
-    const report: DayReport = { day: this.day, upkeep: cost, short, change, ledger, departures };
+    const report: DayReport = { day: this.day, upkeep: cost, short, change, ledger, departures, night };
     this.lastReport = report;
     // A new day.
     for (const p of this.living()) p.age += 1;
@@ -1218,6 +1423,8 @@ export class World {
     this.climbedToday = false;
     this.climbedWith = [];
     this.usedToday = [];
+    this.guardDuty = null;
+    this.night = null;
     this.restockMarket();
     this.trader = null;
     if (this.workerSkill('ferryLanding', 'ferryman') !== null && this.rng.chance(0.3)) {
@@ -1236,7 +1443,7 @@ export class World {
     const efficiency = mayor ? 1 + (mayor.proficiency.mayor - 0.5) * 0.3 : 1;
     let wages = 0;
     for (const p of this.living()) {
-      if (!p.job || p.job === 'hero' || !p.workplace) continue;
+      if (!p.job || p.job === 'hero' || !p.workplace || (p.injuredDays ?? 0) > 0) continue;
       const b = this.building(p.workplace);
       const pay = Math.round(JOBS[p.job].wage * (0.6 + p.proficiency[p.job]) * (b ? ageBoost(b) : 1) * efficiency);
       p.coins += pay;
@@ -1281,6 +1488,7 @@ export class World {
     for (const p of this.living()) {
       if (p.isPlayer) continue;
       p.mood += (50 - p.mood) * 0.1 + well;
+      if ((p.injuredDays ?? 0) > 0) p.injuredDays! -= 1;
       if (Object.values(p.bonds).includes('spouse')) p.mood += 1;
       if (p.role === 'townsfolk' && isAdult(p) && !p.job) {
         p.outOfWorkDays += 1;
@@ -1535,6 +1743,8 @@ export class World {
       usedToday: this.usedToday,
       stirDays: this.stirDays,
       splitToday: this.splitToday,
+      nightsUnguarded: this.nightsUnguarded,
+      guardDuty: this.guardDuty,
     };
   }
 
@@ -1549,7 +1759,7 @@ export class World {
       climbReports: d.climbReports, lastReport: d.lastReport, election: d.election, pendingChoice: d.pendingChoice,
       openingSeen: d.openingSeen, notices: d.notices,
       marketStock: d.marketStock ?? [], trader: d.trader ?? null, chest: d.chest ?? [], seenEnemies: d.seenEnemies ?? [], usedToday: d.usedToday ?? [],
-      stirDays: d.stirDays ?? 0, splitToday: d.splitToday ?? false,
+      stirDays: d.stirDays ?? 0, splitToday: d.splitToday ?? false, nightsUnguarded: d.nightsUnguarded ?? 0, guardDuty: d.guardDuty ?? null,
     });
     // Older saves could give a new hero the id of a dead one; give the dead their own ids again.
     const seen = new Set<string>();

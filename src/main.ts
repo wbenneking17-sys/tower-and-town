@@ -293,6 +293,15 @@ function afterBattleAction(): void {
 /** Leaves the tower and goes home for dinner. */
 function finishTrip(b: Battle): void {
   const w = world!;
+  if (b.guard) {
+    w.exitTower();
+    tripSummary = [];
+    selectedAbility = null;
+    selectedIds.clear();
+    if (w.phase === 'town') { w.endDay(); overlay = 'report'; }
+    saveWorld();
+    return;
+  }
   const names = b.heroUnits().map((u) => b.heroOf(u).name.split(' ')[0]);
   const fallen = b.heroUnits().filter((u) => u.hp <= 0).map((u) => b.heroOf(u).name.split(' ')[0]);
   const lines: string[] = [];
@@ -481,6 +490,7 @@ function renderReport(): void {
   const parts: Array<Node | string> = [el('h1', {}, `Night falls on day ${r?.day ?? w.day - 1}`)];
   if (r) {
     parts.push(el('p', {}, r.short ? `The fountain could not cover the ${r.upkeep} Value of upkeep.` : `The fountain paid ${r.upkeep} Value of upkeep.`));
+    if (r.night) parts.push(el('div', { class: r.night.through ? 'card warn' : 'card' }, el('h3', {}, 'At the palisade'), ...r.night.lines.map((l) => el('p', { class: 'small' }, l))));
     for (const l of r.ledger) parts.push(el('p', { class: 'muted' }, l));
     if (r.change) {
       const c = r.change;
@@ -1035,6 +1045,23 @@ function todayPanel(w: World): HTMLElement {
     saveWorld();
     render();
   }, { cls: 'primary', disabled: !can.ok }));
+  // the night watch
+  w.pickGuardDuty();
+  const guards = w.guards().filter((p) => !w.party.includes(p.id));
+  box.append(guards.length
+    ? el('div', { class: 'small' }, `On guard tonight: ${guards.map(first).join(' and ')}.`)
+    : el('div', { class: 'warn' }, `No hero is on guard tonight${w.nightsUnguarded ? ` (${w.nightsUnguarded} night${w.nightsUnguarded === 1 ? '' : 's'} in a row)` : ''}. Things leak out of the tower at night.`));
+  if (!w.climbedToday) {
+    box.append(button('Stand watch tonight', () => {
+      selectedAbility = null;
+      message = '';
+      overlay = null;
+      const b = w.standWatch();
+      if (!b) { w.endDay(); overlay = 'report'; }
+      saveWorld();
+      render();
+    }, { cls: 'small', title: 'Skip sleep and guard the palisade yourself. If something comes, you fight it. Only on a day you did not climb.' }));
+  }
   // heroes
   const others = w.heroes().filter((p) => !p.isPlayer);
   if (others.length) {
@@ -1152,7 +1179,8 @@ function renderBattle(): void {
   );
 
   let status = '';
-  if (b.phase === 'cleared') status = `Floor ${b.floor} cleared. Go home with everything, or take the door up. You recover 30% HP and MP on the stairs.`;
+  if (b.guard && b.phase === 'cleared') status = 'The night is quiet again. The town will hear about this.';
+  else if (b.phase === 'cleared') status = `Floor ${b.floor} cleared. Go home with everything, or take the door up. You recover 30% HP and MP on the stairs.`;
   else if (b.bossOrb) status = 'The boss is down. Open the chest, then step on the gold orb to clear the floor.';
   else status = `Turn ${b.turn}. Every hero gets one Move and one Action each turn, in either order (attack, then step back is fine). Commanding ${b.hero.name.split(' ')[0]}${b.heroUnits().length > 1 ? ': Tab or click to switch' : ''}. Space ends the turn for everyone.`;
 
@@ -1174,8 +1202,12 @@ function renderBattle(): void {
   if (b.phase === 'player') {
     controls.append(button('End turn (Space)', () => { selectedAbility = null; act(() => b.endTurn()); }, { cls: 'primary' }));
     if (b.onStartOrb()) {
-      controls.append(button('Leave by the start orb', () => { b.leave(); afterBattleAction(); }, { cls: 'warn-btn', title: 'The whole party walks out. Everything found in the tower today is lost, even gear someone put on.' }));
+      controls.append(b.guard
+        ? button('Fall back behind the palisade', () => { b.leave(); afterBattleAction(); }, { cls: 'warn-btn', title: 'Give up the fight. What you found tonight is lost, and the rest of them get in.' })
+        : button('Leave by the start orb', () => { b.leave(); afterBattleAction(); }, { cls: 'warn-btn', title: 'The whole party walks out. Everything found in the tower today is lost, even gear someone put on.' }));
     }
+  } else if (b.phase === 'cleared' && b.guard) {
+    controls.append(button('Go back inside and sleep', () => { finishTrip(b); render(); }, { cls: 'primary' }));
   } else if (b.phase === 'cleared') {
     controls.append(
       button('Leave the tower with everything', () => { finishTrip(b); render(); }, { cls: 'primary' }),
@@ -1194,9 +1226,11 @@ function renderBattle(): void {
 
   side.replaceChildren(
     el('div', {},
-      el('h2', {}, `Floor ${b.floor}`),
-      el('div', { class: b.difficulty > 1.1 ? 'warn' : 'small' }, `This floor feels ${difficultyFeel(b.difficulty)} (x${b.difficulty.toFixed(2)}).`),
-      el('div', { class: 'tiny' }, `Tower time so far: ${w.tripHours.toFixed(1)} hours. Outside, it is ${w.clock()}.`),
+      el('h2', {}, b.guard ? 'Night watch at the palisade' : `Floor ${b.floor}`),
+      b.guard
+        ? el('div', { class: 'small' }, 'Beat every one of them to keep the town safe. The blue orb is the gate: fall back there and they get in.')
+        : el('div', { class: b.difficulty > 1.1 ? 'warn' : 'small' }, `This floor feels ${difficultyFeel(b.difficulty)} (x${b.difficulty.toFixed(2)}).`),
+      b.guard ? '' : el('div', { class: 'tiny' }, `Tower time so far: ${w.tripHours.toFixed(1)} hours. Outside, it is ${w.clock()}.`),
     ),
     rows,
     el('div', { class: 'small muted' }, status),
@@ -1206,7 +1240,7 @@ function renderBattle(): void {
     h.hp > 0 && b.phase === 'player' ? potionRow(b) : '',
     battleBag(b),
     controls,
-    el('div', { class: 'tiny' }, 'Blue orb: the way out, losing today\'s finds. Gold orb: appears when the boss falls; step on it to clear the floor.'),
+    b.guard ? '' : el('div', { class: 'tiny' }, 'Blue orb: the way out, losing today\'s finds. Gold orb: appears when the boss falls; step on it to clear the floor.'),
     log,
   );
   log.scrollTop = log.scrollHeight;

@@ -5,7 +5,7 @@ import { Rng } from './rng';
 import type { Item, Stats } from './types';
 import { SLOTS, ZERO_STATS } from './types';
 
-export type EnemyType = 'gloop' | 'needler' | 'brute' | 'bellWarden' | 'shardling' | 'shard' | 'lanternmoth' | 'burrower';
+export type EnemyType = 'gloop' | 'needler' | 'brute' | 'bellWarden' | 'shardling' | 'shard' | 'lanternmoth' | 'burrower' | 'tusker';
 
 export interface Statuses {
   stun: number;
@@ -101,6 +101,7 @@ const ENEMY_NAMES: Record<EnemyType, string> = {
   shard: 'Shard',
   lanternmoth: 'Lanternmoth',
   burrower: 'Burrower',
+  tusker: 'River tusker',
 };
 
 export interface HeroOptions {
@@ -116,6 +117,8 @@ export interface BattleOptions {
   trip?: Trip;
   /** Fixes the floor's difficulty roll instead of rolling it (sims and tests). */
   difficulty?: number;
+  /** A night watch in town instead of a tower floor: these foes come at the palisade, no boss. */
+  guard?: { enemies: EnemyType[] };
 }
 
 /** Each floor rolls how hard it is this time: enemy HP and hit strength times 0.5 to 1.25. */
@@ -185,6 +188,7 @@ export const ENEMY_TUNING: Record<EnemyType, { hitShare: number; hitsToKill: num
   lanternmoth: { hitShare: 0.05, hitsToKill: 2.5, range: 3, move: 3, defShare: 0.1 },
   /** Hides underground, then surfaces beside the least armored hero. */
   burrower: { hitShare: 0.11, hitsToKill: 3.5, range: 1, move: 3, defShare: 0.3 },
+  tusker: { hitShare: 0.1, hitsToKill: 4, range: 1, move: 4, defShare: 0.2 },
 };
 
 /** How much weaker a floor's enemies are for each level the hero is above it. */
@@ -211,6 +215,8 @@ export class Battle {
   readonly floor: number;
   /** This visit's difficulty roll: enemy HP and hit strength are multiplied by it. */
   readonly difficulty: number;
+  /** A night watch in town: win by beating every foe. */
+  readonly guard: boolean;
   readonly party: Hero[];
   readonly rng: Rng;
   readonly trip: Trip;
@@ -239,9 +245,10 @@ export class Battle {
     this.floor = floor;
     this.rng = new Rng(seed);
     this.difficulty = opts.difficulty ?? rollDifficulty(seed);
+    this.guard = !!opts.guard;
     this.trip = opts.trip ?? newTrip();
     this.heroOpts = this.party.map((_, i) => opts.heroes?.[i] ?? {});
-    const layout = generateLayout(floor, this.rng);
+    const layout = opts.guard ? generateGuardLayout(opts.guard.enemies, this.rng) : generateLayout(floor, this.rng);
     this.walls = layout.walls;
     this.startOrb = layout.start;
     this.units = [];
@@ -258,7 +265,12 @@ export class Battle {
       this.units.push(u);
     });
     for (const e of layout.enemies) this.units.push(this.makeEnemy(e.type, e.x, e.y, e.id));
-    this.push({ kind: 'info', text: `${this.party.length > 1 ? 'Your party enters' : 'You enter'} Floor ${floor}. It feels ${difficultyFeel(this.difficulty)} (x${this.difficulty.toFixed(2)}).` });
+    if (this.guard) {
+      for (const u of this.units) if (u.kind === 'enemy') u.awake = true;
+      this.push({ kind: 'info', text: `Night watch: ${layout.enemies.length} shapes come out of the dark toward the palisade.` });
+    } else {
+      this.push({ kind: 'info', text: `${this.party.length > 1 ? 'Your party enters' : 'You enter'} Floor ${floor}. It feels ${difficultyFeel(this.difficulty)} (x${this.difficulty.toFixed(2)}).` });
+    }
     this.updateAwake();
   }
 
@@ -670,6 +682,10 @@ export class Battle {
     }
     this.push({ kind: 'death', unitId: dead.id, text: `${dead.name} falls.` });
     if (dead.enemyType === 'shardling') this.splitShards(dead);
+    if (this.guard && this.enemies().length === 0) {
+      this.phase = 'cleared';
+      this.push({ kind: 'info', text: 'The last of them falls. The night goes quiet again.' });
+    }
     if (killer.kind === 'hero') {
       for (const e of itemEffects(this.heroOf(killer))) {
         if (e.kind === 'healOnKill' && this.rng.chance(e.chance)) this.heal(killer, e.amount, 'Your gear');
@@ -996,6 +1012,40 @@ interface Layout {
   walls: boolean[];
   start: Point;
   enemies: Array<{ type: EnemyType; x: number; y: number; id: string }>;
+}
+
+/** The ground outside the palisade at night: sparse cover, the defenders on the left, foes coming from the right. */
+export function generateGuardLayout(types: EnemyType[], rng: Rng): Layout {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const walls = new Array<boolean>(WIDTH * HEIGHT).fill(false);
+    const start = { x: 0, y: Math.floor(HEIGHT / 2) };
+    for (let y = 0; y < HEIGHT; y++) for (let x = 3; x < WIDTH - 2; x++) if (rng.chance(0.07)) walls[y * WIDTH + x] = true;
+    const open = (x: number, y: number) => x >= 0 && y >= 0 && x < WIDTH && y < HEIGHT && !walls[y * WIDTH + x];
+    const seen = new Set<string>([`${start.x},${start.y}`]);
+    const queue: Point[] = [start];
+    while (queue.length) {
+      const p = queue.shift()!;
+      for (const [dx, dy] of DIRS) {
+        const nx = p.x + dx, ny = p.y + dy;
+        if (open(nx, ny) && !seen.has(`${nx},${ny}`)) { seen.add(`${nx},${ny}`); queue.push({ x: nx, y: ny }); }
+      }
+    }
+    let openCount = 0;
+    for (let i = 0; i < walls.length; i++) if (!walls[i]) openCount++;
+    if (seen.size !== openCount) continue;
+    const used = new Set<string>([`${start.x},${start.y}`]);
+    const enemies: Layout['enemies'] = [];
+    let ok = true;
+    types.forEach((type, i) => {
+      for (let tries = 0; tries < 200; tries++) {
+        const x = rng.int(WIDTH - 5, WIDTH - 1), y = rng.int(0, HEIGHT - 1);
+        if (open(x, y) && !used.has(`${x},${y}`)) { used.add(`${x},${y}`); enemies.push({ type, x, y, id: `n${i}` }); return; }
+      }
+      ok = false;
+    });
+    if (ok) return { walls, start, enemies };
+  }
+  throw new Error('could not build a night layout');
 }
 
 /** Builds a floor: random pillars, every open tile reachable, regular foes mid-map and the boss on the right. */
