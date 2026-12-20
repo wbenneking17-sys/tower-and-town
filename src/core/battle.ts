@@ -1,6 +1,6 @@
-import { CLASSES, addToInventory, bagLimit, basicAttackRange, equip, heroLevel, moveTiles, totalStats } from './hero';
+import { CLASSES, addToInventory, advanceCurses, bagLimit, basicAttackRange, equip, hasCurse, heroLevel, heroTweaks, moveTiles, totalStats } from './hero';
 import type { AbilityDef, Hero, InvResult } from './hero';
-import { ARTIFACT_FLOOR, artifactChance, generateArtifact, generateItem } from './items';
+import { ARTIFACT_FLOOR, CURSE_CHANCE, CURSE_FLOOR, SET_CHANCE, SET_FLOOR, SET_SLOTS, artifactChance, generateArtifact, generateCursed, generateItem, generateSetPiece } from './items';
 import { Rng } from './rng';
 import type { Item, Stats } from './types';
 import { SLOTS, ZERO_STATS } from './types';
@@ -747,8 +747,10 @@ export class Battle {
     return this.onStartOrb();
   }
 
+  /** The active hero's abilities, with ranges stretched by set pieces. */
   abilities(): AbilityDef[] {
-    return CLASSES[this.hero.classId].abilities;
+    const tw = heroTweaks(this.hero);
+    return CLASSES[this.hero.classId].abilities.map((a) => (a.id === 'lightLance' && tw.has('lanceReach') ? { ...a, range: 6 } : a));
   }
 
   abilityStatus(a: AbilityDef): { usable: boolean; reason?: string } {
@@ -867,10 +869,11 @@ export class Battle {
 
     const wd = h.stats.dmg;
     const mag = h.stats.magic;
+    const tw = heroTweaks(this.hero);
     switch (a.id) {
       case 'shieldBash': {
-        const hit = this.strike(h, enemy!, wd + Math.round(h.stats.def * 0.5), { label: 'shield-bashes' });
-        if (hit && enemy!.hp > 0 && this.rng.chance(0.6)) {
+        const hit = this.strike(h, enemy!, wd + Math.round(h.stats.def * (tw.has('bashFullDefense') ? 1 : 0.5)), { label: 'shield-bashes' });
+        if (hit && enemy!.hp > 0 && (tw.has('bashAlwaysStuns') || this.rng.chance(0.6))) {
           enemy!.statuses.stun = 1;
           this.push({ kind: 'info', targetId: enemy!.id, text: `${enemy!.name} is stunned!` });
         }
@@ -879,32 +882,40 @@ export class Battle {
       case 'brace':
         h.statuses.brace = true;
         this.push({ kind: 'info', unitId: h.id, text: `${h.name} braces for impact.` });
+        if (tw.has('braceCoversAllies')) {
+          const near = this.livingHeroes().filter((u) => u !== h && dist(u, h) === 1);
+          for (const u of near) u.statuses.brace = true;
+          if (near.length) this.push({ kind: 'info', unitId: h.id, text: `The Unbroken Gate shelters ${near.map((u) => u.name).join(' and ')}.` });
+        }
         break;
       case 'cleave': {
         const adj = this.enemies().filter((e) => dist(h, e) === 1 && !e.burrowed);
         if (adj.length === 0) this.push({ kind: 'info', text: 'Cleave hits nothing.' });
-        for (const e of adj) this.strike(h, e, wd, { label: 'cleaves' });
+        for (const e of adj) this.strike(h, e, tw.has('cleaveHarder') ? Math.round(wd * 1.3) : wd, { label: 'cleaves' });
         break;
       }
       case 'secondWind':
-        this.heal(h, Math.round(h.maxHp * 0.3), 'Second Wind');
+        this.heal(h, Math.round(h.maxHp * (tw.has('secondWindStronger') ? 0.45 : 0.3)), 'Second Wind');
         break;
       case 'lightLance':
         this.strike(h, enemy!, Math.round(wd * 0.75) + mag, { label: 'casts Light Lance at' });
         break;
       case 'dazzle':
-        enemy!.statuses.slow = 2;
+        enemy!.statuses.slow = tw.has('dazzleLonger') ? 3 : 2;
         enemy!.awake = true;
         this.push({ kind: 'info', targetId: enemy!.id, text: `${enemy!.name} is dazzled.` });
         break;
       case 'mend': {
-        // Mend heals the most hurt ally within 3 tiles (yourself included).
-        const ally = this.livingHeroes().filter((u) => dist(u, h) <= 3).sort((p, q) => p.hp / p.maxHp - q.hp / q.maxHp)[0] ?? h;
-        this.heal(ally, wd + mag, 'Mend');
+        // Mend heals the most hurt ally within 3 tiles (yourself included). Set pieces reach further, heal more, or heal everyone.
+        const reach = tw.has('mendReach') ? 5 : 3;
+        const amount = Math.round((wd + mag) * (tw.has('mendStronger') ? 1.3 : 1));
+        const inReach = this.livingHeroes().filter((u) => dist(u, h) <= reach).sort((p, q) => p.hp / p.maxHp - q.hp / q.maxHp);
+        if (tw.has('mendEveryone')) for (const u of inReach) this.heal(u, amount, 'Mend');
+        else this.heal(inReach[0] ?? h, amount, 'Mend');
         break;
       }
       case 'flare': {
-        const hits = this.enemies().filter((e) => dist(e, target!) <= 1 && !e.burrowed);
+        const hits = this.enemies().filter((e) => dist(e, target!) <= (tw.has('flareWide') ? 2 : 1) && !e.burrowed);
         if (hits.length === 0) this.push({ kind: 'info', text: 'Flare lights up empty floor.' });
         for (const e of hits) this.strike(h, e, Math.round((wd + mag) * 1.2), { label: 'flares', sureHit: true });
         break;
@@ -961,6 +972,7 @@ export class Battle {
     const hero = this.hero;
     if (this.phase !== 'player' || h.hp <= 0 || h.acted) return false;
     if (!hero.potions || hero.potions[kind] <= 0) return false;
+    if (hasCurse(hero, 'noPotions')) return false;
     hero.potions[kind] -= 1;
     h.acted = true;
     if (kind === 'heal') this.heal(h, Math.round(h.maxHp * 0.4), 'A healing potion');
@@ -1022,7 +1034,7 @@ export class Battle {
     if (att.kind === 'hero') {
       for (const e of itemEffects(this.heroOf(att))) if (e.kind === 'elementalDamage') amount += e.amount;
     }
-    if (target.statuses.brace) amount = Math.max(1, Math.round(amount * 0.5));
+    if (target.statuses.brace) amount = Math.max(1, Math.round(amount * (target.kind === 'hero' && heroTweaks(this.heroOf(target)).has('braceStronger') ? 0.35 : 0.5)));
     target.hp = Math.max(0, target.hp - amount);
     // Legendary: once per floor, a killing blow leaves the hero standing at 1 HP.
     if (target.kind === 'hero' && target.hp === 0 && !target.usedThisFloor.includes('lastStand') && itemEffects(this.heroOf(target)).some((e) => e.kind === 'lastStand')) {
@@ -1119,6 +1131,7 @@ export class Battle {
       this.chest = { x: dead.x, y: dead.y, opened: false, boss: dead.name };
       this.bossOrb = this.orbSpotNear(dead);
       this.push({ kind: 'info', text: `The boss falls! A chest appears, and the boss orb glows. Step on the orb to clear Floor ${this.floor}.` });
+      for (const u of this.livingHeroes()) for (const text of advanceCurses(this.heroOf(u), 'bosses')) this.push({ kind: 'info', unitId: u.id, text });
       for (const e of this.enemies()) e.awake = false;
       return;
     }
@@ -1185,7 +1198,18 @@ export class Battle {
       if (this.rng.chance(0.5)) items.push(generateItem(this.floor, this.rng, { min: 'rare', better: 0.2 }));
       // From floor 40, now and then the chest holds an Artifact in the boss's likeness.
       if (this.floor >= ARTIFACT_FLOOR && this.rng.chance(artifactChance(this.floor))) items.push(generateArtifact(this.floor, this.rng, this.chest.boss));
+      // From floor 20, once in a while something cursed lies among the rest.
+      if (this.floor >= CURSE_FLOOR && this.rng.chance(CURSE_CHANCE)) items.push(generateCursed(this.floor, this.rng));
       this.giveLoot(hero, items, this.rng.int(5, 10) + this.floor * 3);
+      // From floor 50, sometimes the chest holds a set piece for every hero in the party, each for their own class.
+      if (this.floor >= SET_FLOOR && this.rng.chance(SET_CHANCE)) {
+        for (const ph of this.party) {
+          if (this.fallen.includes(ph)) continue;
+          const have = SET_SLOTS.filter((sl) => [ph.equipment[sl], ...ph.inventory].some((i) => i?.set && i.slot === sl));
+          const piece = generateSetPiece(this.floor, this.rng, ph.classId, have);
+          if (piece) this.giveLoot(ph, [piece], 0);
+        }
+      }
     }
     // The vault opens once its guardian is down.
     const v = this.vault;
@@ -1197,6 +1221,7 @@ export class Battle {
         this.push({ kind: 'info', text: `${h.name} opens the vault.` });
         const items = [generateItem(this.floor, this.rng, { better: 0.4 }), generateItem(this.floor, this.rng, { better: 0.4 })];
         if (this.rng.chance(0.75)) items.push(generateItem(this.floor, this.rng, { min: 'rare', better: 0.3 }));
+        if (this.floor >= CURSE_FLOOR && this.rng.chance(CURSE_CHANCE)) items.push(generateCursed(this.floor, this.rng));
         this.giveLoot(hero, items, this.rng.int(5, 10) + this.floor * 2);
       }
     }
@@ -1218,6 +1243,7 @@ export class Battle {
       this.phase = 'cleared';
       for (const u of this.livingHeroes()) {
         const hh = this.heroOf(u);
+        for (const text of advanceCurses(hh, 'floors')) this.push({ kind: 'info', unitId: u.id, text });
         if (this.floor > hh.highestCleared) {
           hh.highestCleared = this.floor;
           this.push({ kind: 'info', text: `${hh.name} reaches level ${heroLevel(hh)}!` });
@@ -1310,7 +1336,8 @@ export class Battle {
     this.turn += 1;
     if (this.aura && this.aura.drain > 0) {
       for (const h of this.livingHeroes()) {
-        const d = Math.min(h.hp - 1, Math.max(1, Math.round(h.maxHp * this.aura.drain)));
+        const drain = this.aura.drain * (hasCurse(this.heroOf(h), 'slimeDrain') ? 2 : 1);
+        const d = Math.min(h.hp - 1, Math.max(1, Math.round(h.maxHp * drain)));
         if (d > 0) { h.hp -= d; this.push({ kind: 'attack', targetId: h.id, amount: d, text: `The slime drains ${d} HP from ${h.name}.` }); }
       }
     }

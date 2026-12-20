@@ -1,12 +1,12 @@
 import { Rng } from './rng';
-import type { Item, ItemEffect, Rarity, Slot, Stats } from './types';
+import type { Curse, CursePenalty, Item, ItemEffect, Rarity, SetId, SetTweak, Slot, Stats } from './types';
 import { ALL_RARITIES, RARITIES } from './types';
 
 /** Stat strength by rarity. */
-export const RARITY_POWER: Record<Rarity, number> = { common: 1, uncommon: 1.12, rare: 1.25, epic: 1.4, legendary: 1.6, artifact: 0 };
+export const RARITY_POWER: Record<Rarity, number> = { common: 1, uncommon: 1.12, rare: 1.25, epic: 1.4, legendary: 1.6, artifact: 0, set: 1.8, cursed: 3.2 };
 /** Fountain Value by rarity. */
-export const RARITY_VALUE: Record<Rarity, number> = { common: 1, uncommon: 1.15, rare: 1.3, epic: 1.6, legendary: 2.2, artifact: 1 };
-export const RARITY_LABEL: Record<Rarity, string> = { common: 'Common', uncommon: 'Uncommon', rare: 'Rare', epic: 'Epic', legendary: 'Legendary', artifact: 'Artifact' };
+export const RARITY_VALUE: Record<Rarity, number> = { common: 1, uncommon: 1.15, rare: 1.3, epic: 1.6, legendary: 2.2, artifact: 1, set: 5, cursed: 4 };
+export const RARITY_LABEL: Record<Rarity, string> = { common: 'Common', uncommon: 'Uncommon', rare: 'Rare', epic: 'Epic', legendary: 'Legendary', artifact: 'Artifact', set: 'Set', cursed: 'Cursed' };
 
 /** Older saves called common gear "normal". */
 export function rarityOf(item: { rarity?: string }): Rarity {
@@ -16,7 +16,7 @@ export function rarityOf(item: { rarity?: string }): Rarity {
 /** Drop odds by floor: 70/20/8/1.8/0.2 at the bottom, tilting upward every 10 floors. */
 export function rarityWeights(floor: number): Record<Rarity, number> {
   const t = Math.min(5, Math.floor(floor / 10));
-  return { common: 70 - 2 * t, uncommon: 20 + t, rare: 8 + 0.7 * t, epic: 1.8 + 0.25 * t, legendary: 0.2 + 0.05 * t, artifact: 0 };
+  return { common: 70 - 2 * t, uncommon: 20 + t, rare: 8 + 0.7 * t, epic: 1.8 + 0.25 * t, legendary: 0.2 + 0.05 * t, artifact: 0, set: 0, cursed: 0 };
 }
 
 /** Rolls a rarity. `better` is the chance to step one tier up (chests, elites, vaults); `min` is a floor on the result. */
@@ -90,7 +90,7 @@ export function newItemId(rng: Rng): string {
 
 /** Rolls one special effect. Higher tiers open stronger kinds; `strong` boosts the amount. */
 function rollEffect(f: number, rng: Rng, rarity: Rarity, strong: boolean, taken: Set<string>): ItemEffect | null {
-  const tier = RARITIES.indexOf(rarity);
+  const tier = RARITIES.includes(rarity) ? RARITIES.indexOf(rarity) : RARITIES.length - 1;
   const k = strong ? 1.5 : 1;
   const kinds = ['elementalDamage', 'healOnKill', 'manaOnFloorEntrance'];
   if (tier >= 1) kinds.push('lifesteal', 'thorns', 'critDamage');
@@ -112,9 +112,9 @@ function rollEffect(f: number, rng: Rng, rarity: Rarity, strong: boolean, taken:
 }
 
 /** Rolls an original, procedurally named item from a given floor. */
-export function generateItem(floor: number, rng: Rng, opts: { rarity?: Rarity; slot?: Slot; better?: number; min?: Rarity } = {}): Item {
+export function generateItem(floor: number, rng: Rng, opts: { rarity?: Rarity; slot?: Slot; weaponKind?: Item['weaponKind']; better?: number; min?: Rarity } = {}): Item {
   const rarity: Rarity = opts.rarity ?? rollRarity(floor, rng, { better: opts.better, min: opts.min });
-  const candidates = opts.slot ? BASES.filter((b) => b.slot === opts.slot) : BASES;
+  const candidates = BASES.filter((b) => (!opts.slot || b.slot === opts.slot) && (!opts.weaponKind || b.weaponKind === opts.weaponKind));
   const base = rng.pick(candidates);
   const f = floorScale(floor);
   const boost = RARITY_POWER[rarity];
@@ -150,7 +150,7 @@ export function generateItem(floor: number, rng: Rng, opts: { rarity?: Rarity; s
   if (rarity === 'common') { if (rng.chance(0.15)) add(false); }
   else if (rarity === 'uncommon') add(false);
   else if (rarity === 'rare') add(true);
-  else { add(true); add(true); }
+  else if (rarity !== 'set') { add(true); add(true); }
   if (rarity === 'legendary') effects.push(rng.chance(0.5) ? { kind: 'firstHitStun' } : { kind: 'lastStand' });
 
   const name = rarity === 'legendary'
@@ -201,6 +201,135 @@ export function generateArtifact(floor: number, rng: Rng, bossName?: string): It
   return { id: newItemId(rng), name, slot: 'chest', floor, value, rarity: 'artifact', stats: {}, effects: [] };
 }
 
+// ---------------------------------------------------------------- Sets
+
+/** Set pieces start dropping from boss chests on this floor. */
+export const SET_FLOOR = 50;
+/** Chance a boss chest from floor 50 holds a set piece for each hero in the party. */
+export const SET_CHANCE = 0.25;
+/** The five set slots. The weapon stays your own pick. */
+export const SET_SLOTS: readonly Slot[] = ['offHand', 'chest', 'legs', 'feet', 'hands'];
+
+export interface SetDef {
+  id: SetId;
+  name: string;
+  classId: 'bulwark' | 'lumen';
+  /** The off-hand piece's kind: a shield for the Bulwark, a focus for the Lumen. */
+  offHand: 'shield' | 'focus';
+  pieces: Record<'offHand' | 'chest' | 'legs' | 'feet' | 'hands', { name: string; tweak: SetTweak }>;
+  /** The power that wakes with all five pieces worn. */
+  full: SetTweak;
+}
+
+export const SETS: Record<SetId, SetDef> = {
+  unbrokenGate: {
+    id: 'unbrokenGate', name: 'the Unbroken Gate', classId: 'bulwark', offHand: 'shield',
+    pieces: {
+      offHand: { name: 'Gatewarden\'s Bulwark', tweak: 'bashAlwaysStuns' },
+      chest: { name: 'Gatewarden\'s Hauberk', tweak: 'braceStronger' },
+      legs: { name: 'Gatewarden\'s Greaves', tweak: 'cleaveHarder' },
+      feet: { name: 'Gatewarden\'s Sabatons', tweak: 'secondWindStronger' },
+      hands: { name: 'Gatewarden\'s Gauntlets', tweak: 'bashFullDefense' },
+    },
+    full: 'braceCoversAllies',
+  },
+  lanternwake: {
+    id: 'lanternwake', name: 'the Lanternwake Vestments', classId: 'lumen', offHand: 'focus',
+    pieces: {
+      offHand: { name: 'Lanternwake Prism', tweak: 'mendReach' },
+      chest: { name: 'Lanternwake Robe', tweak: 'mendStronger' },
+      legs: { name: 'Lanternwake Leggings', tweak: 'lanceReach' },
+      feet: { name: 'Lanternwake Slippers', tweak: 'dazzleLonger' },
+      hands: { name: 'Lanternwake Gloves', tweak: 'flareWide' },
+    },
+    full: 'mendEveryone',
+  },
+};
+
+export function setForClass(classId: string): SetDef | undefined {
+  return Object.values(SETS).find((s) => s.classId === classId);
+}
+
+const TWEAK_TEXT: Record<SetTweak, string> = {
+  bashAlwaysStuns: 'Shield Bash always stuns',
+  braceStronger: 'Brace blocks 65% of damage (was 50%)',
+  cleaveHarder: 'Cleave hits 30% harder',
+  secondWindStronger: 'Second Wind restores 45% of max HP (was 30%)',
+  bashFullDefense: 'Shield Bash adds your full Defense (was half)',
+  braceCoversAllies: 'Brace also covers every ally next to you',
+  mendReach: 'Mend reaches allies 5 tiles away (was 3)',
+  mendStronger: 'Mend heals 30% more',
+  lanceReach: 'Light Lance reaches 6 tiles (was 4)',
+  dazzleLonger: 'Dazzle lasts 3 turns (was 2)',
+  flareWide: 'Flare bursts 2 tiles wide (was 1)',
+  mendEveryone: 'Mend heals every ally in reach, not just the most hurt',
+};
+
+export function describeTweak(t: SetTweak): string {
+  return TWEAK_TEXT[t];
+}
+
+/**
+ * A set piece for a class, about 5x the Value of normal gear from its floor and a bit stronger than legendary.
+ * `have` lists the set slots the hero already owns; a missing piece is picked first.
+ */
+export function generateSetPiece(floor: number, rng: Rng, classId: string, have: readonly Slot[] = []): Item | null {
+  const def = setForClass(classId);
+  if (!def) return null;
+  const missing = SET_SLOTS.filter((s) => !have.includes(s));
+  const slot = rng.pick(missing.length ? missing : SET_SLOTS) as keyof SetDef['pieces'];
+  const base = generateItem(floor, rng, { rarity: 'set', slot, weaponKind: slot === 'offHand' ? def.offHand : undefined });
+  const piece = def.pieces[slot];
+  return { ...base, name: piece.name, set: def.id, effects: [{ kind: 'setTweak', tweak: piece.tweak }] };
+}
+
+// ---------------------------------------------------------------- Cursed gear
+
+/** Cursed gear can turn up in boss chests and vaults from this floor. */
+export const CURSE_FLOOR = 20;
+/** Chance a boss chest or vault from floor 20 holds a cursed item. */
+export const CURSE_CHANCE = 0.05;
+/** Max HP lost to a 'maxHp' curse. */
+export const CURSE_HP_CUT = 0.3;
+
+const CURSED_A = ['Hungering', 'Grasping', 'Whispering', 'Thirsting', 'Gnawing', 'Bloodbound', 'Mourning', 'Unquiet'];
+const CURSED_B = ['of Ill Bargains', 'of the Hollow Oath', 'of Long Debts', 'of the Leech-King', 'of Bitter Gifts', 'of the Drowned Bell'];
+
+const PENALTY_TEXT: Record<CursePenalty, string> = {
+  maxHp: `Max HP -${Math.round(CURSE_HP_CUT * 100)}%`,
+  noPotions: 'You can\'t drink potions',
+  slimeDrain: 'The slime drains you twice as fast',
+};
+
+export function describePenalty(p: CursePenalty): string {
+  return PENALTY_TEXT[p];
+}
+
+export function describeCurseGoal(c: Curse): string {
+  const what = c.goal === 'bosses' ? 'defeat' : 'clear';
+  const noun = c.goal === 'bosses' ? 'bosses' : 'floors';
+  return `${what} ${c.need} ${noun} with it on (${Math.min(c.progress, c.need)}/${c.need} so far)`;
+}
+
+/** Still locked on: the goal isn't met yet. */
+export function isLocked(item: Item | undefined): boolean {
+  return !!item?.curse && item.curse.progress < item.curse.need;
+}
+
+/**
+ * A cursed item: about twice legendary's stats, two strong effects and a legendary one, paid for with a
+ * heavy penalty. It won't come off until 10 bosses fall or 15 floors are cleared with it on.
+ */
+export function generateCursed(floor: number, rng: Rng): Item {
+  const base = generateItem(floor, rng, { rarity: 'cursed' });
+  const noun = base.name.split(' ').pop() ?? 'Relic';
+  const curse: Curse = rng.chance(0.5)
+    ? { goal: 'bosses', need: 10, progress: 0, penalty: rng.pick(['maxHp', 'noPotions', 'slimeDrain'] as const) }
+    : { goal: 'floors', need: 15, progress: 0, penalty: rng.pick(['maxHp', 'noPotions', 'slimeDrain'] as const) };
+  const effects: ItemEffect[] = [...base.effects, rng.chance(0.5) ? { kind: 'firstHitStun' } : { kind: 'lastStand' }];
+  return { ...base, name: `${rng.pick(CURSED_A)} ${noun} ${rng.pick(CURSED_B)}`, effects, curse };
+}
+
 export function describeEffect(e: ItemEffect): string {
   switch (e.kind) {
     case 'elementalDamage':
@@ -223,6 +352,8 @@ export function describeEffect(e: ItemEffect): string {
       return 'Legendary: your first hit on each floor stuns';
     case 'lastStand':
       return 'Legendary: once per floor, a killing blow leaves you at 1 HP';
+    case 'setTweak':
+      return describeTweak(e.tweak);
   }
 }
 

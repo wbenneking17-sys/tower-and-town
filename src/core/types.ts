@@ -28,11 +28,14 @@ export const SLOT_LABELS: Record<Slot, string> = {
   hands: 'Hands',
 };
 
-/** Gear tiers, plus Artifacts: boss-chest treasures with no stats, worth a fortune at the fountain. */
-export type Rarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary' | 'artifact';
+/**
+ * Gear tiers, plus three kinds that never roll by chance: Artifacts (boss-chest treasures with no stats,
+ * worth a fortune at the fountain), Set pieces (five per class, from floor 50) and Cursed gear.
+ */
+export type Rarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary' | 'artifact' | 'set' | 'cursed';
 /** The tiers gear rolls from. Artifacts never roll this way; they come only from boss chests. */
 export const RARITIES: readonly Rarity[] = ['common', 'uncommon', 'rare', 'epic', 'legendary'];
-export const ALL_RARITIES: readonly Rarity[] = [...RARITIES, 'artifact'];
+export const ALL_RARITIES: readonly Rarity[] = [...RARITIES, 'artifact', 'set', 'cursed'];
 
 export type Element = 'fire' | 'lightning' | 'frost';
 
@@ -53,7 +56,31 @@ export type ItemEffect =
   /** Legendary: your first hit on each floor stuns. */
   | { kind: 'firstHitStun' }
   /** Legendary: once per floor, a killing blow leaves you at 1 HP. */
-  | { kind: 'lastStand' };
+  | { kind: 'lastStand' }
+  /** A set piece's change to one of its class's abilities (or, with all five, the set's own power). */
+  | { kind: 'setTweak'; tweak: SetTweak };
+
+/** The two class sets. */
+export type SetId = 'unbrokenGate' | 'lanternwake';
+
+/** What set pieces do to class abilities. The last of each group is the full-set power. */
+export type SetTweak =
+  | 'bashAlwaysStuns' | 'braceStronger' | 'cleaveHarder' | 'secondWindStronger' | 'bashFullDefense' | 'braceCoversAllies'
+  | 'mendReach' | 'mendStronger' | 'lanceReach' | 'dazzleLonger' | 'flareWide' | 'mendEveryone';
+
+/** What a cursed item costs you while you wear it. */
+export type CursePenalty = 'maxHp' | 'noPotions' | 'slimeDrain';
+
+/**
+ * A curse: the item can't come off until the goal is met. Lifting it lets you take it off,
+ * but the penalty stays as long as it's worn.
+ */
+export interface Curse {
+  goal: 'bosses' | 'floors';
+  need: number;
+  progress: number;
+  penalty: CursePenalty;
+}
 
 export interface Item {
   id: string;
@@ -68,6 +95,10 @@ export interface Item {
   effects: ItemEffect[];
   /** Improved once at a blacksmith. */
   improved?: boolean;
+  /** Set pieces: which set, worn only by that set's class. */
+  set?: SetId;
+  /** Cursed gear: locked on until its goal is met. */
+  curse?: Curse;
 }
 
 export const INVENTORY_SLOTS = 16;

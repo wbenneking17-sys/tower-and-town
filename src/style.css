@@ -142,6 +142,16 @@ select { background: #111318; color: var(--text); border: 1px solid var(--line);
 .slot.b-artifact { border-color: #ffe38a; box-shadow: 0 0 8px rgba(255, 227, 138, 0.5); }
 .slot.b-artifact .name { color: #ffe38a; }
 
+/* Set pieces: sea-green, from floor 50 boss chests. Cursed gear: blood red. */
+.r-set { color: #3fe0b0; }
+#tooltip .t-name.r-set { color: #3fe0b0; }
+.slot.b-set { border-color: #3fe0b0; box-shadow: 0 0 6px rgba(63, 224, 176, 0.4); }
+.slot.b-set .name { color: #3fe0b0; }
+.r-cursed { color: #ff5a6e; }
+#tooltip .t-name.r-cursed { color: #ff5a6e; }
+.slot.b-cursed { border-color: #c0283e; box-shadow: 0 0 8px rgba(192, 40, 62, 0.5); }
+.slot.b-cursed .name { color: #ff5a6e; }
+
 /* The road from the corrupted tower to town, with the slime on it. */
 .slime-road { position: relative; height: 18px; border-radius: 9px; background: #4a5a3e; overflow: hidden; margin-top: 2px; }
 .slime-fill { position: absolute; left: 0; top: 0; bottom: 0; background: linear-gradient(90deg, #5b1f7a, #8a3fb5 70%, rgba(170, 100, 220, 0.55)); }
