@@ -28,9 +28,10 @@ const BLOCKS = [9 * 60, 12 * 60, 15 * 60, 18 * 60, 21 * 60];
 /** Hours that pass outside while heroes are in the tower (morning to dinner). */
 export const OUTSIDE_HOURS = 9;
 /** A new town can't lose a level to a dry fountain in its first week. */
-export const GRACE_DAYS = 7;
 /** A new town's fountain: enough for ten days of level 1 upkeep with nobody climbing. */
 export const START_RESERVE = 1000;
+/** Nights the corruption takes to creep over the fountain of a level 0 town. */
+export const CREEP_NIGHTS = 3;
 
 export type WorldPhase = 'town' | 'tower' | 'chooseHero' | 'noHeroes' | 'fallen';
 
@@ -40,6 +41,12 @@ export interface TownState {
   reserve: number;
   lifetimeDeposits: number;
   buildings: Array<Building & { addedAt: number }>;
+  /** The highest level the town has reached. Climbing back to a level it held restores what it lost. */
+  peak?: number;
+  /** Buildings lost when the town dropped a level, kept for when it climbs back. */
+  lost?: Array<Building & { addedAt: number }>;
+  /** Nights the corruption has been creeping toward the fountain of a level 0 town. */
+  creep?: number;
 }
 
 export interface JournalEntry {
@@ -199,11 +206,26 @@ export function upkeep(level: number): number {
   return 100 * level;
 }
 
-/** Value left over after upkeep needed to reach a level: 300 x level squared. */
+/** The step in fountain Value from one level to the next. */
 export function levelCost(level: number): number {
   // Ten times the original curve: level 2 costs 5,000, then 3,000 x level squared.
   if (level === 2) return 5000;
   return 3000 * level * level;
+}
+
+/** The fountain Value a town needs to hold a level. Level 1 is anything at all; level 2 is 5,000; level 3 is 32,000. */
+export function levelThreshold(level: number): number {
+  if (level <= 0) return 0;
+  if (level === 1) return 1;
+  let t = 0;
+  for (let k = 2; k <= level; k++) t += levelCost(k);
+  return t;
+}
+/** A town's level follows its fountain, up and down. */
+export function levelFor(value: number): number {
+  let L = 0;
+  while (value >= levelThreshold(L + 1)) L++;
+  return L;
 }
 
 /** A town needs more heroes than its level, and has room for only so many. */
@@ -316,7 +338,7 @@ export class World {
   private constructor(seed: number) {
     this.seed = seed >>> 0;
     this.rng = new Rng(this.seed ^ 0x2c1b3c6d);
-    this.town = { name: LARKSPAN.name, level: 1, reserve: START_RESERVE, lifetimeDeposits: 0, buildings: [] };
+    this.town = { name: LARKSPAN.name, level: 1, reserve: START_RESERVE, lifetimeDeposits: 0, buildings: [], peak: 1 };
     this.people = [];
     this.playerId = 'player';
   }
@@ -1329,7 +1351,7 @@ export class World {
   }
 
   /** A corruption heart takes root over the town's fountain. Kill it and deposit, or the town falls.
-   *  Only the corruption itself can do this, to a level 0 town; its soldiers cannot. What triggers it is still to be decided. */
+   *  Only the corruption itself can do this, creeping over a level 0 town; its soldiers cannot. */
   growHeart(why: string): void {
     if (this.heart) return;
     this.heart = { due: this.day + HEART_DAYS, down: false, paid: 0, need: 300 + 100 * this.town.level };
@@ -1462,11 +1484,36 @@ export class World {
       }
     }
     for (const b of this.town.buildings) if ((b.damaged ?? 0) > 0) b.damaged! -= 1;
+    this.creepTick();
     const h = this.heart;
     if (h && this.day > h.due) {
       this.phase = 'fallen';
       this.notices.push(`The corruption heart was not cleared in time. ${this.town.name} has fallen, and its tower now feeds the corruption.`);
     }
+  }
+
+  /** The corruption grows over the ground like a purple slime. A town with anything in its fountain holds it back;
+   *  a level 0 town offers no resistance, and in a few nights the slime reaches the fountain. */
+  private creepTick(): void {
+    const t = this.town;
+    if (this.heart) return;
+    if (t.level > 0 || this.corrupt.cleansed) {
+      if (t.creep) {
+        t.creep = Math.max(0, t.creep - 1);
+        if (!t.creep) this.notices.push('The purple slime around the town has dried and flaked away.');
+      }
+      return;
+    }
+    t.creep = (t.creep ?? 0) + 1;
+    if (t.creep >= CREEP_NIGHTS) {
+      t.creep = 0;
+      this.growHeart(`The corruption has crept over the empty fountain.`);
+      return;
+    }
+    const left = CREEP_NIGHTS - t.creep;
+    this.notices.push(t.creep === 1
+      ? `With the fountain empty, a thin purple slime creeps in from ${this.corrupt.name} over the fields. It will reach the fountain in ${left} night${left === 1 ? '' : 's'} unless something is deposited.`
+      : `The purple slime is thick on the streets now. It will reach the fountain in ${left} night${left === 1 ? '' : 's'}.`);
   }
 
   /** Groups free heroes into parties of up to four who like each other enough; the rest climb alone. */
@@ -1704,19 +1751,12 @@ export class World {
     const cost = upkeep(this.town.level);
     let short = false;
     let change: LevelChange | null = null;
-    if (this.town.reserve >= cost) {
-      this.town.reserve -= cost;
-      while (this.town.reserve >= levelCost(this.town.level + 1)) {
-        this.town.reserve -= levelCost(this.town.level + 1);
-        change = this.levelUp(change);
-      }
-    } else {
-      short = true;
-      this.town.reserve = 0;
-      // A new town gets a buffer: the fountain can't drop it a level in its first week.
-      if (this.day <= GRACE_DAYS) this.notices.push(`The fountain ran dry, but ${this.town.name} holds on: new towns get ${GRACE_DAYS} days before they can lose a level (day ${this.day} of ${GRACE_DAYS}).`);
-      else if (this.town.level > 0) change = this.levelDown();
-    }
+    // The fountain is the town's whole worth: upkeep comes out of it, and its level follows it.
+    if (this.town.reserve < cost) short = true;
+    this.town.reserve = Math.max(0, this.town.reserve - cost);
+    const target = levelFor(this.town.reserve);
+    while (this.town.level < target) change = this.levelUp(change);
+    while (this.town.level > target) change = this.levelDown(change);
     this.towerSendsHero();
     this.assignJobs();
     const departures = this.dailyPeople();
@@ -1828,6 +1868,16 @@ export class World {
       b.level = Math.min(5, b.level + 1);
     }
     const added: string[] = [...(prev?.added ?? [])];
+    const peak = Math.max(this.town.peak ?? 1, from);
+    if (to <= peak) {
+      // Climbing back to a level it held: what was lost comes back, nothing new.
+      const back = (this.town.lost ?? []).filter((b) => b.addedAt === to);
+      this.town.lost = (this.town.lost ?? []).filter((b) => b.addedAt !== to);
+      for (const b of back) if (!this.hasBuilding(b.defId)) { this.town.buildings.push(b); added.push(b.defId); }
+      this.notices.push(`${this.town.name} climbs back to level ${to}.`);
+      return { from, to, added, lost: prev?.lost ?? [], promoted: prev?.promoted ?? [], looks: LARKSPAN.looks[to] };
+    }
+    this.town.peak = to;
     const add = (id: string) => {
       if (this.hasBuilding(id)) return;
       this.town.buildings.push({ defId: id, level: 1, age: 0, addedAt: to });
@@ -1895,17 +1945,19 @@ export class World {
     this.assignJobs();
   }
 
-  private levelDown(): LevelChange {
-    const from = this.town.level;
-    const to = from - 1;
+  private levelDown(prev: LevelChange | null): LevelChange {
+    const from = prev?.from ?? this.town.level;
+    const to = this.town.level - 1;
     this.town.level = to;
-    const lost = this.town.buildings.filter((b) => b.addedAt > Math.max(1, to)).map((b) => b.defId);
+    const gone = this.town.buildings.filter((b) => b.addedAt > Math.max(1, to));
+    const lost = gone.map((b) => b.defId);
     this.town.buildings = this.town.buildings.filter((b) => !lost.includes(b.defId));
+    this.town.lost = [...(this.town.lost ?? []), ...gone];
     for (const b of this.town.buildings) b.level = Math.max(1, b.level - 1);
     this.dropOrphanJobs();
-    this.notices.push(`The fountain ran dry. ${this.town.name} falls to level ${to}.`);
-    if (to <= 0) this.notices.push(`${this.town.name} has nothing left. It is open to the corruption now, if the corruption ever reaches it.`);
-    return { from, to, added: [], lost, promoted: [] };
+    if (to <= 0) this.notices.push(`The fountain is empty. ${this.town.name} falls to level 0 and has nothing left to hold the corruption back. Anything deposited brings it back to level 1.`);
+    else this.notices.push(`The fountain fell below ${levelThreshold(to + 1)} Value. ${this.town.name} falls to level ${to}.`);
+    return { from, to, added: [], lost: [...(prev?.lost ?? []), ...lost], promoted: [] };
   }
 
   /** On a level-up, the game may raise 0 to 2 townsfolk to heroes, likelier when the town is short. */
@@ -2083,6 +2135,11 @@ export class World {
     const fix = (it: Item | null | undefined) => { if (it) it.rarity = rarityOf(it); };
     for (const p of w.people) if (p.hero) { p.hero.inventory.forEach(fix); for (const sl of SLOTS) fix(p.hero.equipment[sl]); }
     w.chest.forEach(fix); w.marketStock.forEach(fix); fix(w.trader);
+    // Older saves kept only the surplus in the fountain; now the fountain is the town's whole worth.
+    if (w.town.peak === undefined) {
+      w.town.peak = Math.max(1, w.town.level);
+      if (w.town.reserve < levelThreshold(w.town.level)) w.town.reserve += levelThreshold(w.town.level);
+    }
     w.party = [w.playerId];
     return w;
   }

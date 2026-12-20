@@ -22,7 +22,7 @@ function carefulTurn(b: Battle, retreat: boolean): void {
 }
 import { canEquip, equip, heroLevel, totalStats } from '../src/core/hero';
 import type { Item } from '../src/core/types';
-import { World, levelCost, upkeep } from '../src/world/world';
+import { World, levelThreshold, upkeep } from '../src/world/world';
 
 const out = (s: string) => process.stdout.write(s + '\n');
 const score = (i?: Item) => (i ? (i.stats.dmg ?? 0) * 2 + (i.stats.def ?? 0) + (i.stats.hp ?? 0) * 0.5 + (i.stats.magic ?? 0) * 1.5 + (i.stats.mp ?? 0) * 0.3 : 0);
@@ -105,7 +105,7 @@ function runOne(seed: number, maxDays: number, verbose: boolean) {
     for (const d of r.departures) notes.push(`d${day}: ${d}`);
     for (const n of w.notices) if (/fell|faded|retires|hero now|elected/.test(n)) notes.push(`d${day}: ${n}`);
     w.notices = [];
-    if (verbose && (day % 5 === 0 || r.change)) out(`  day ${day}: L${w.town.level} reserve ${w.town.reserve} (need ${levelCost(w.town.level + 1)} + upkeep ${upkeep(w.town.level)}) heroes ${w.heroes().length} me lvl ${heroLevel(w.playerHero())} coins ${w.player().coins} pop ${w.living().length}`);
+    if (verbose && (day % 5 === 0 || r.change)) out(`  day ${day}: L${w.town.level} reserve ${w.town.reserve} (next level at ${levelThreshold(w.town.level + 1)}, upkeep ${upkeep(w.town.level)}) heroes ${w.heroes().length} me lvl ${heroLevel(w.playerHero())} coins ${w.player().coins} pop ${w.living().length}`);
     void lvl;
     if (w.town.level >= 5 && firstLevelDay[5]) break;
   }

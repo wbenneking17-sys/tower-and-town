@@ -14,7 +14,7 @@ import { jobName } from './world/jobs';
 import type { JobId } from './world/jobs';
 import { feeling, feelingWord, moodWord, partnerOf, years } from './world/people';
 import type { Assignment, Gender, Person } from './world/people';
-import { BESTIARY, CHEST_SLOTS, TOWER_STAGES, WAVE_LEVEL, cleanseNeed, towerFloor, towerStage, DINNER, GRACE_DAYS, MEALS, SOAK_PRICE, SPAR_PRICE, TOWER_CLOSES, World, heroesNeeded, levelCost, upkeep } from './world/world';
+import { BESTIARY, CHEST_SLOTS, TOWER_STAGES, WAVE_LEVEL, cleanseNeed, towerFloor, towerStage, DINNER, CREEP_NIGHTS, MEALS, SOAK_PRICE, SPAR_PRICE, TOWER_CLOSES, World, heroesNeeded, levelThreshold, upkeep } from './world/world';
 import type { MealId } from './world/world';
 
 const side = document.getElementById('side')!;
@@ -789,7 +789,8 @@ function renderTownSide(): void {
   const hero = w.playerHero();
   const L = w.town.level;
   const dues = upkeep(L);
-  const next = levelCost(L + 1);
+  const next = levelThreshold(L + 1);
+  const floor = levelThreshold(L);
   const parts: Array<Node | string> = [];
 
   parts.push(el('div', { class: 'stack tight' },
@@ -798,9 +799,10 @@ function renderTownSide(): void {
       el('span', { class: 'pill' }, `Day ${w.day} · ${w.clock()}`),
     ),
     el('div', { class: 'small' }, `Fountain ${w.town.reserve} Value · upkeep ${dues} a night`),
-    bar('gold', Math.max(0, w.town.reserve - dues), next),
-    el('div', { class: 'tiny' }, `Level ${L + 1} needs ${next} left over after upkeep. Heroes: ${w.heroes().length} (the town needs more than ${L}).`),
-    w.town.reserve < dues ? el('div', { class: 'warn' }, w.day <= GRACE_DAYS ? `Short by ${dues - w.town.reserve}, but the town is new: it can't lose a level until after day ${GRACE_DAYS}.` : `Short by ${dues - w.town.reserve}. Deposit before night or the town drops a level.`) : '',
+    bar('gold', Math.max(0, w.town.reserve - floor), next - floor),
+    el('div', { class: 'tiny' }, `Level ${L + 1} at ${next} Value in the fountain${L > 1 ? `; it falls to level ${L - 1} below ${floor}` : L === 1 ? '; it falls to level 0 only if the fountain empties' : ''}. Heroes: ${w.heroes().length} (the town needs more than ${L}).`),
+    L > 0 && w.town.reserve - dues < floor ? el('div', { class: 'warn' }, L === 1 ? `Tonight's upkeep empties the fountain. Deposit before night or the town falls to level 0.` : `Tonight's upkeep takes the fountain below ${floor}. Deposit before night or the town drops to level ${L - 1}.`) : '',
+    L === 0 && !w.heart ? el('div', { class: 'warn' }, `The fountain is empty and the corruption is creeping in${w.town.creep ? ` (${CREEP_NIGHTS - w.town.creep} night${CREEP_NIGHTS - w.town.creep === 1 ? '' : 's'} left)` : ''}. Deposit anything to bring the town back to level 1.`) : '',
     w.heroes().length < heroesNeeded(L) ? el('div', { class: 'warn' }, `Only ${w.heroes().length} hero${w.heroes().length === 1 ? '' : 'es'}. The town needs at least ${heroesNeeded(L)}.`) : '',
   ));
 

@@ -4,7 +4,7 @@ import { generateItem } from '../src/core/items';
 import { Rng } from '../src/core/rng';
 import { jobSlots, rollExtraBuildings } from '../src/world/buildings';
 import { years } from '../src/world/people';
-import { DINNER, World, floorHours, heroRoom, heroesNeeded, levelCost, upkeep } from '../src/world/world';
+import { CREEP_NIGHTS, DINNER, World, levelFor, levelThreshold, floorHours, heroRoom, heroesNeeded, levelCost, upkeep } from '../src/world/world';
 
 const make = (seed = 7) => World.create(seed, 'Tamsin', 'f');
 
@@ -95,7 +95,7 @@ describe('a day in town', () => {
     expect(w.day).toBe(2);
   });
 
-  it('an empty fountain drops the town a level, its newest buildings and their jobs', () => {
+  it('falling below a level\'s threshold drops the town a level, its newest buildings and their jobs; climbing back restores them', () => {
     const w = make();
     w.town.reserve = 5000 + 100;
     w.setAssignment('brannoc', 'rest');
@@ -106,14 +106,21 @@ describe('a day in town', () => {
     expect(w.election).not.toBeNull();
     w.castVote('isel');
     expect(w.mayor()).toBeTruthy();
-    w.day = 8; // past the new-town grace week
-    w.town.reserve = 0;
+    const built = w.town.buildings.map((b) => b.defId).sort();
+    w.town.reserve = 4000;
     w.setAssignment('brannoc', 'rest');
     w.night = { threat: null };
     w.endDay();
     expect(w.town.level).toBe(1);
+    expect(w.town.reserve).toBe(3800); // level 2 upkeep, then the drop
     expect(w.hasBuilding('townHall')).toBe(false);
     expect(w.mayor()).toBeUndefined();
+    w.town.reserve = 5100;
+    w.setAssignment('brannoc', 'rest');
+    w.night = { threat: null };
+    w.endDay();
+    expect(w.town.level).toBe(2);
+    expect(w.town.buildings.map((b) => b.defId).sort()).toEqual(built);
   });
 
   it('reaching level 2 brings the town hall, at least one more building, and an election everyone votes in', () => {
@@ -212,15 +219,38 @@ describe('the tower from town', () => {
     expect(w.player().gone).toBeUndefined();
   });
 
-  it('a new town cannot lose a level in its first week', () => {
+  it('the fountain is the town\'s worth: a new town starts at 1,000, and only an empty fountain means level 0', () => {
+    expect(levelThreshold(1)).toBe(1);
+    expect(levelThreshold(2)).toBe(5000);
+    expect(levelThreshold(3)).toBe(32000);
+    expect(levelFor(0)).toBe(0);
+    expect(levelFor(31999)).toBe(2);
     const w = make();
-    w.town.reserve = 0;
+    expect(w.town.reserve).toBe(1000);
+    w.night = { threat: null };
+    w.setAssignment('brannoc', 'rest');
     w.endDay();
     expect(w.town.level).toBe(1);
-    w.day = 8;
-    w.town.reserve = 0;
+    expect(w.town.reserve).toBe(900);
+    w.town.reserve = 50;
+    w.night = { threat: null };
+    w.setAssignment('brannoc', 'rest');
     w.endDay();
     expect(w.town.level).toBe(0);
+    expect(w.heart).toBeNull();
+    // The corruption creeps in over a few nights, then takes the fountain.
+    for (let i = 0; i < CREEP_NIGHTS - 1; i++) { w.night = { threat: null }; w.endDay(); }
+    expect(w.heart).not.toBeNull();
+  });
+
+  it('depositing anything into a level 0 town brings it back to level 1 and the slime recedes', () => {
+    const w = make();
+    w.town.reserve = 0; w.night = { threat: null }; w.setAssignment('brannoc', 'rest'); w.endDay();
+    expect(w.town.level).toBe(0);
+    expect(w.town.creep).toBe(1);
+    w.town.reserve = 1; w.night = { threat: null }; w.endDay();
+    expect(w.town.level).toBe(1);
+    expect(w.heart).toBeNull();
   });
 
   it('your party holds you from the start', () => {
