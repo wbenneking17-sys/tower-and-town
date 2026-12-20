@@ -37,8 +37,9 @@ let tripSummary: string[] = [];
 
 // ---------- saving ----------
 
+/** Saves the world. Mid-climb too: a reload picks the fight up exactly where it was. */
 function saveWorld(): void {
-  if (!world || world.phase === 'tower') return;
+  if (!world) return;
   try {
     localStorage.setItem(SAVE_KEY, JSON.stringify(world.toSave()));
   } catch {
@@ -242,6 +243,7 @@ function act(fn: () => void): void {
   const before = snapshot(b);
   const start = b.log.length;
   fn();
+  saveWorld();
   const events = b.log.slice(start);
   for (const btn of side.querySelectorAll('button')) btn.disabled = true;
   battleScene.play(events, before, afterBattleAction);
@@ -355,6 +357,8 @@ document.addEventListener('keydown', (e) => {
 
 function render(): void {
   tooltip.hidden = true;
+  // Every change in a fight (moves, gear, blessings, splitting finds, the next floor) ends in a render.
+  if (world?.phase === 'tower') saveWorld();
   syncScenes();
   if (!world) return renderTitle();
   const w = world;
@@ -1341,4 +1345,6 @@ function renderBattle(): void {
 // Test hook for automated browser checks.
 (window as unknown as Record<string, unknown>).__tt = { world: () => world, render, smartTurn, finishTrip, Battle };
 
+// Saved in the moment a fight ended (walked out, or everyone fell): go home as usual.
+if (world?.phase === 'tower' && world.battle && (world.battle.phase === 'left' || world.battle.phase === 'lost')) finishTrip(world.battle);
 render();

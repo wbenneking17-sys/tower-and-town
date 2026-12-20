@@ -132,6 +132,46 @@ export function newTrip(): Trip {
   return { itemIds: new Set(), blessing: {} };
 }
 
+/** A trip as plain JSON, for the save file. */
+export interface TripSave { itemIds: string[]; blessing?: Partial<Stats> }
+
+export function tripToSave(t: Trip): TripSave {
+  return { itemIds: [...t.itemIds], blessing: t.blessing };
+}
+
+export function tripFromSave(s: TripSave): Trip {
+  return { itemIds: new Set(s.itemIds), blessing: s.blessing ?? {} };
+}
+
+/** A floor in progress as plain JSON. The party's heroes and the trip are saved by the world. */
+export interface BattleSave {
+  floor: number;
+  difficulty: number;
+  guard: boolean;
+  aura: { drain: number; slow: number } | null;
+  rngState: number;
+  heroOpts: HeroOptions[];
+  walls: boolean[];
+  units: Unit[];
+  phase: Phase;
+  turn: number;
+  active: number;
+  telegraph: Point[];
+  chest: Chest | null;
+  startOrb: Point;
+  bossOrb: Point | null;
+  piles: Pile[];
+  log: BattleEvent[];
+  bossDefeated: boolean;
+  /** Party indexes of the heroes who fell on this floor. */
+  fallen: number[];
+  event: FloorEvent | null;
+  traps: Trap[];
+  shrine: Shrine | null;
+  vault: Vault | null;
+  tempWalls: Array<[string, number]>;
+}
+
 export interface BattleEvent {
   kind: 'attack' | 'miss' | 'heal' | 'move' | 'death' | 'info' | 'loot' | 'telegraph' | 'phase';
   /** For moves: where the unit came from and went to. */
@@ -393,6 +433,72 @@ export class Battle {
 
   get heroActed(): boolean {
     return this.heroUnit().acted;
+  }
+
+  // ---------- saving ----------
+
+  toSave(): BattleSave {
+    return structuredClone({
+      floor: this.floor,
+      difficulty: this.difficulty,
+      guard: this.guard,
+      aura: this.aura,
+      rngState: this.rng.getState(),
+      heroOpts: this.heroOpts,
+      walls: this.walls,
+      units: this.units,
+      phase: this.phase,
+      turn: this.turn,
+      active: this.active,
+      telegraph: this.telegraph,
+      chest: this.chest,
+      startOrb: this.startOrb,
+      bossOrb: this.bossOrb,
+      piles: this.piles,
+      log: this.log,
+      bossDefeated: this.bossDefeated,
+      fallen: this.fallen.map((h) => this.party.indexOf(h)).filter((i) => i >= 0),
+      event: this.event,
+      traps: this.traps,
+      shrine: this.shrine,
+      vault: this.vault,
+      tempWalls: [...this.tempWalls],
+    });
+  }
+
+  /** Picks a saved floor back up exactly where it was, with the same party (in order) and trip. */
+  static fromSave(s: BattleSave, party: Hero[], trip: Trip): Battle {
+    const d = structuredClone(s);
+    const b = Object.create(Battle.prototype) as Battle;
+    Object.assign(b, {
+      floor: d.floor,
+      difficulty: d.difficulty,
+      guard: d.guard,
+      aura: d.aura,
+      party,
+      rng: new Rng(d.rngState),
+      trip,
+      heroOpts: d.heroOpts,
+      walls: d.walls,
+      units: d.units,
+      phase: d.phase,
+      turn: d.turn,
+      active: d.active,
+      telegraph: d.telegraph,
+      chest: d.chest,
+      startOrb: d.startOrb,
+      bossOrb: d.bossOrb,
+      piles: d.piles,
+      log: d.log,
+      bossDefeated: d.bossDefeated,
+      fallen: d.fallen.map((i) => party[i]).filter((h): h is Hero => !!h),
+      event: d.event,
+      traps: d.traps,
+      shrine: d.shrine,
+      vault: d.vault,
+      tempWalls: new Map(d.tempWalls),
+    });
+    return b;
   }
 
   // ---------- setup ----------
