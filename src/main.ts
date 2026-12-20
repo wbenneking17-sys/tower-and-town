@@ -491,8 +491,8 @@ function corruptionPanel(w: World): HTMLElement {
     const h = w.heart;
     const days = Math.max(0, h.due - w.day);
     box.append(el('div', { class: 'warn' }, h.down
-      ? `The heart over the fountain is dead. Deposit ${h.need - h.paid} more Value at the fountain by day ${h.due} (${days} day${days === 1 ? '' : 's'} left), or the town falls.`
-      : `A corruption heart grows over the fountain! Kill it, then deposit ${h.need} Value, within ${days} day${days === 1 ? '' : 's'}, or ${w.town.name} falls.`));
+      ? `The heart over the fountain is dead. Deposit anything at the fountain by day ${h.due} (${days} day${days === 1 ? '' : 's'} left) to take it back, or the town falls. 100 or more keeps the town fed tomorrow.`
+      : `A corruption heart grows over the fountain! Kill it, then deposit anything, within ${days} day${days === 1 ? '' : 's'}, or ${w.town.name} falls.`));
     if (!h.down) {
       const can = w.canAttackHeart();
       box.append(button(can.ok ? 'Attack the heart over the fountain' : can.reason ?? 'Not now', () => { selectedAbility = null; message = ''; tripSummary = []; overlay = null; w.attackHeart(); saveWorld(); render(); }, { cls: 'primary', disabled: !can.ok }));

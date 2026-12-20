@@ -1416,8 +1416,8 @@ export class World {
    *  Only the corruption itself can do this, creeping over a level 0 town; its soldiers cannot. */
   growHeart(why: string): void {
     if (this.heart) return;
-    this.heart = { due: this.day + HEART_DAYS, down: false, paid: 0, need: 300 + 100 * this.town.level };
-    this.notices.push(`${why} A corruption heart takes root over the fountain of ${this.town.name}. Kill it and deposit ${this.heart.need} Value within ${HEART_DAYS} days, or the town falls.`);
+    this.heart = { due: this.day + HEART_DAYS, down: false, paid: 0, need: 1 };
+    this.notices.push(`${why} A corruption heart takes root over the fountain of ${this.town.name}. Kill it, then deposit anything at the fountain to take it back, within ${HEART_DAYS} days, or the town falls.`);
     this.moments.push({ day: this.day, time: this.time, text: 'A corruption heart grows over the fountain.', who: [], big: true });
   }
 
@@ -1512,7 +1512,7 @@ export class World {
       this.notices.push(`You cleared the outskirts of ${c.name}. It and its slime shrink back a little.`);
     } else if (this.raid === 'fountainHeart' && b.phase === 'cleared' && this.heart) {
       this.heart.down = true;
-      this.notices.push(`The heart over the fountain is dead. Deposit ${this.heart.need - this.heart.paid} more Value before day ${this.heart.due} to clear the corruption.`);
+      this.notices.push(`The heart over the fountain is dead. Deposit anything at the fountain before day ${this.heart.due} to take it back (100 or more keeps the town fed tomorrow).`);
     }
     this.raid = null;
   }
