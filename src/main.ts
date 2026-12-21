@@ -10,6 +10,7 @@ import type { Item } from './core/types';
 import { INVENTORY_SLOTS, SLOTS, SLOT_LABELS } from './core/types';
 import { BattleScene, VIEW_H, VIEW_W, snapshot } from './game/BattleScene';
 import { TownScene } from './game/TownScene';
+import { audioFrame, mountSoundControls, sfx } from './audio';
 import { ageBoost, buildingDef, fanciness, jobSlots } from './world/buildings';
 import { jobName } from './world/jobs';
 import type { JobId } from './world/jobs';
@@ -22,6 +23,7 @@ import type { MealId, OutTown } from './world/world';
 const side = document.getElementById('side')!;
 const screen = document.getElementById('screen')!;
 const tooltip = document.getElementById('tooltip')!;
+mountSoundControls(document.getElementById('stage')!);
 
 const SAVE_KEY = 'tower-and-town-save-v2';
 
@@ -76,6 +78,8 @@ new Phaser.Game({
   height: VIEW_H,
   parent: 'game',
   backgroundColor: '#15171c',
+  // All sound comes from src/audio; Phaser doesn't need its own audio context.
+  audio: { noAudio: true },
   scene: [],
   callbacks: {
     postBoot: (g) => {
@@ -399,6 +403,7 @@ function render(): void {
   // Every change in a fight (moves, gear, blessings, splitting finds, the next floor) ends in a render.
   if (world?.phase === 'tower') saveWorld();
   syncScenes();
+  audioFrame(world, overlay);
   if (!world) return renderTitle();
   const w = world;
   if (!w.openingSeen) return renderOpening();
@@ -556,8 +561,8 @@ function corruptionPanel(w: World): HTMLElement {
     box.append(el('div', { class: 'notice' }, `Its heart is dead and its fountain lies open in front of you. Deposit anything at all to cleanse it for good: a new town will grow there, its fountain starting with exactly what you put in. Leave without depositing and the heart grows back.`));
     if (bag.length) {
       box.append(el('div', { class: 'row' },
-        button(`Deposit your cheapest item (${bag[0].name}, ${bag[0].value})`, () => { const n = w.depositCorrupt([bag[0].id]); message = n ? `You drop the ${bag[0].name} into the fountain. It runs clear.` : 'Nothing to deposit.'; saveWorld(); render(); }, { cls: 'small' }),
-        button(`Deposit your whole bag (${v})`, () => { const n = w.depositCorrupt(bag.map((i) => i.id)); message = n ? `You pour ${n} Value into the fountain. It runs clear.` : 'Nothing to deposit.'; saveWorld(); render(); }, { cls: 'small' }),
+        button(`Deposit your cheapest item (${bag[0].name}, ${bag[0].value})`, () => { const n = w.depositCorrupt([bag[0].id]); if (n) sfx('deposit'); message = n ? `You drop the ${bag[0].name} into the fountain. It runs clear.` : 'Nothing to deposit.'; saveWorld(); render(); }, { cls: 'small' }),
+        button(`Deposit your whole bag (${v})`, () => { const n = w.depositCorrupt(bag.map((i) => i.id)); if (n) sfx('deposit'); message = n ? `You pour ${n} Value into the fountain. It runs clear.` : 'Nothing to deposit.'; saveWorld(); render(); }, { cls: 'small' }),
       ));
     } else box.append(el('div', { class: 'warn' }, 'Your bag is empty. Corruption drops nothing, so bring something along to deposit next time.'));
   }
@@ -738,6 +743,7 @@ function renderGear(): void {
     button('Select all', () => { selectedIds = new Set(hero.inventory.map((i) => i.id)); render(); }, { cls: 'small', disabled: !hero.inventory.length }),
     button(sel.length ? `Deposit ${sel.length} at the fountain (Value ${selValue})` : 'Deposit', () => {
       const v = w.deposit(sel.map((i) => i.id));
+      if (v) sfx('deposit');
       message = `You deposit ${v} Value. The fountain brightens.`;
       selectedIds.clear();
       saveWorld();
