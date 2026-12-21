@@ -1229,7 +1229,9 @@ export class World {
     this.npcClimbsDone = true;
     this.climbReports = [];
     this.pickGuardDuty();
-    const free = this.heroes().filter((p) => !p.isPlayer && !this.party.includes(p.id) && !this.climbedWith.includes(p.id) && p.assignment === 'climb' && p.id !== this.guardDuty && p.hero);
+    let free = this.heroes().filter((p) => !p.isPlayer && !this.party.includes(p.id) && !this.climbedWith.includes(p.id) && p.assignment === 'climb' && p.id !== this.guardDuty && p.hero);
+    const hr = this.heartFight(free, null);
+    if (hr) { this.climbReports.push(hr.report); free = free.filter((p) => !hr.went.includes(p)); }
     for (const g of this.npcParties(free)) this.climbReports.push(this.npcPartyClimb(g));
   }
 
@@ -1759,7 +1761,10 @@ export class World {
       const cands = free.filter((p) => !p.assignmentSet).sort((a, b) => a.personality.courage - b.personality.courage);
       if (cands.length) guard = [cands[0]];
     }
-    for (const g of this.npcParties(free.filter((p) => !guard.includes(p)))) news.push(this.npcPartyClimb(g).text);
+    let climbers = free.filter((p) => !guard.includes(p));
+    const hr = this.heartFight(climbers, t);
+    if (hr) { news.push(hr.report.text); climbers = climbers.filter((p) => !hr.went.includes(p)); }
+    for (const g of this.npcParties(climbers)) news.push(this.npcPartyClimb(g).text);
     // Tonight's threat. You being here keeps it safe, unless you spent the day in the tower.
     const room = Math.max(1, t.level);
     if (t.reserve > 0 || folk().length) {
@@ -1930,7 +1935,7 @@ export class World {
     this.dropOrphanJobs();
     adjustFeeling(p, this.playerId, 5);
     const names = moving.map((m) => m.name.split(' ')[0]);
-    const text = `${names.join(' and ')} pack${moving.length > 1 ? '' : 's'} up and set out for ${t.name}.`;
+    const text = `${names.join(' and ')} pack${moving.length > 1 ? '' : 's'} up and set${moving.length > 1 ? '' : 's'} out for ${t.name}.`;
     this.notices.push(text);
     return text;
   }
@@ -2033,6 +2038,43 @@ export class World {
       const n = this.slimeNightsToFountain();
       this.notices.push(`With the fountain empty, nothing holds the slime back. It will reach the fountain in about ${n} night${n === 1 ? '' : 's'} unless something is deposited.`);
     }
+  }
+
+  /** With a heart over a town's fountain, its free heroes of level 5 or more go after it on their own, by the same
+   *  risk rules as climbing: the careful only when well above it, the reckless whenever. Killing it lets the next
+   *  deposit (theirs, after a climb, or anyone's) take the fountain back. */
+  private heartFight(free: Person[], out: OutTown | null): { report: ClimbReport; went: Person[] } | null {
+    const h = out ? out.heart : this.heart;
+    if (!h || h.down) return null;
+    const floor = 2 + (out ? out.level : this.town.level);
+    const margin: Record<RiskStyle, number> = { careful: 4, calculated: 2, reckless: 0 };
+    const went = free.filter((p) => p.hero && heroLevel(p.hero) >= 5 && heroLevel(p.hero) >= floor + margin[riskStyle(p)]).slice(0, 4);
+    if (!went.length) return null;
+    const depth = out ? Math.max(0, out.slime - out.hours) : this.slimeDepthAtTown();
+    const seed = (this.seed ^ Math.imul(this.day, 0x2f6b1d35) ^ this.rng.int(0, 0xffff)) >>> 0;
+    const b = new Battle(went.map((p) => p.hero!), floor, seed, {
+      guard: { enemies: ['heart', 'husk', 'husk'] }, aura: { drain: Math.max(0.02, slimeDrain(depth + 0.5)), slow: 0 }, difficulty: 1,
+      heroes: went.map((p) => ({ bonus: trainingBonus(p) })),
+    });
+    const fleeAt = (p: Person) => 0.4 + (1 - p.personality.courage) * 0.2;
+    let fled = false;
+    for (let t = 0; t < 60 && b.phase === 'player'; t++) {
+      smartTurn(b);
+      if (b.phase !== 'player') break;
+      if (b.livingHeroes().some((u) => u.hp < u.maxHp * fleeAt(went[u.heroIdx!]))) { fled = true; break; }
+    }
+    const fallen = went.filter((p) => b.fallen.includes(p.hero!) || b.phase === 'lost');
+    for (const p of fallen) this.onFall(p);
+    const names = (ps: Person[]) => ps.map((p) => p.name.split(' ')[0]).join(' and ');
+    let text: string;
+    if (b.phase === 'cleared') {
+      h.down = true;
+      text = `${names(went)} attacked the heart over the fountain and killed it. Anything deposited now takes the fountain back.`;
+      this.notices.push(`${names(went)} killed the heart over the fountain of ${out ? out.name : this.town.name}. Deposit anything there before day ${h.due} to take it back.`);
+    } else text = `${names(went)} attacked the heart over the fountain${fled ? ' and fell back hurt' : ''}.`;
+    if (fallen.length) text += ` ${names(fallen)} did not come back.`;
+    for (const p of went) if (!fallen.includes(p)) p.mood = Math.max(0, p.mood - 2);
+    return { report: { who: went[0].id, with: went.slice(1).map((p) => p.id), floors: 0, deposited: 0, fell: fallen.includes(went[0]), text }, went };
   }
 
   /** Groups free heroes into parties of up to four who like each other enough; the rest climb alone. */

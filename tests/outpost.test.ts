@@ -124,3 +124,20 @@ describe('the second town', () => {
     expect(w2.outposts[0].reserve).toBe(400);
   });
 });
+
+describe('NPC heroes and hearts', () => {
+  it('a strong free hero goes after a heart over the fountain on their own', () => {
+    let killed = 0, tried = 0;
+    for (let s = 1; s <= 8; s++) {
+      const w = make(s);
+      w.town.reserve = 0; w.town.level = 0;
+      w.growHeart('Test.');
+      w.time = 18 * 60 - 1;
+      w.spend(5);
+      if (w.climbReports.some((r) => /heart over the fountain/.test(r.text))) tried++;
+      if (w.heart?.down) killed++;
+    }
+    expect(tried).toBeGreaterThan(0);
+    expect(killed).toBeGreaterThan(0);
+  });
+});
