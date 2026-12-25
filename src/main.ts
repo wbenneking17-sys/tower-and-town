@@ -1386,7 +1386,7 @@ function runWarning(b: Battle): HTMLElement | string {
     const s = steps.get(`${u.x},${u.y}`) ?? 99;
     const turns = Math.max(1, Math.ceil(s / Math.max(1, u.stats.move)));
     const near = Math.min(...foes.map((e) => Math.abs(e.x - u.x) + Math.abs(e.y - u.y)));
-    return `${b.heroOf(u).name.split(' ')[0]} is at ${Math.round((u.hp / u.maxHp) * 100)}% HP: the blue orb is ${s} steps away (${turns} turn${turns === 1 ? '' : 's'}), the nearest foe ${near} tile${near === 1 ? '' : 's'}.`;
+    return `${b.heroOf(u).name.split(' ')[0]} is at ${Math.round((u.hp / u.maxHp) * 100)}% HP${s === 0 ? ', standing on the blue orb' : `: the blue orb is ${s} step${s === 1 ? '' : 's'} away (${turns} turn${turns === 1 ? '' : 's'})`}, the nearest foe ${near} tile${near === 1 ? '' : 's'}.`;
   });
   return el('div', { class: 'warn' }, `Time to think about running. ${lines.join(' ')} The longer you wait, the harder the run.`);
 }
