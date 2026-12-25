@@ -4,7 +4,7 @@ import { CLASSES, MAX_POTIONS, bagLimit, canEquip, equip, hasCurse, heroLevel, s
 import { RARITY_LABEL, SETS, describeCurseGoal, describeEffect, describePenalty, describeTweak, isLocked, rarityOf } from './core/items';
 import { uniqueDef } from './core/uniques';
 import { Battle, PLATE_TURNS } from './core/battle';
-import { bandOf, difficultyFeel, enemyStats, mitigate } from './core/battle';
+import { HEIGHT, WIDTH, bandOf, difficultyFeel, enemyStats, mitigate } from './core/battle';
 import { smartTurn } from './core/autoplay';
 import type { Item } from './core/types';
 import { INVENTORY_SLOTS, SLOTS, SLOT_LABELS } from './core/types';
@@ -543,7 +543,7 @@ function corruptionPanel(w: World): HTMLElement {
   }
   if (c.cleansed) {
     const out = w.outposts.find((t) => !t.fallen);
-    box.append(el('div', { class: 'good' }, `The last corrupted tower is cleansed${out ? `, and ${out.name} grows around its fountain` : ''}. Only the odd stray comes at night now. ${c.nextSpireDay != null ? 'But corruption never stays gone for long: another tower will take root somewhere in the wilds before long.' : ''}`));
+    box.append(el('div', { class: 'good' }, `The last corrupted tower is cleansed${out ? `, and ${out.name} grows around its fountain` : ''}. Only the odd stray comes at night now.`));
     return box;
   }
   const st = towerStage(c.age);
@@ -1361,6 +1361,36 @@ function doorWarning(b: Battle): HTMLElement {
   return el('div', { class: danger ? 'warn' : 'tiny', style: 'flex-basis:100%' }, danger ? `${text} ${worst.name} would not last long. Equip what you found, or go home.` : text);
 }
 
+/** When a hero is hurt on a tower floor: how far the blue orb is, against how close the nearest foe is. */
+function runWarning(b: Battle): HTMLElement | string {
+  if (b.guard || b.phase !== 'player' || b.bossDefeated) return '';
+  const hurt = b.livingHeroes().filter((u) => u.hp < u.maxHp * 0.6);
+  if (!hurt.length) return '';
+  const foes = b.enemies().filter((e) => e.hp > 0);
+  if (!foes.length) return '';
+  // Steps to the orb around walls (other units ignored).
+  const steps = new Map<string, number>();
+  const q: Array<[number, number]> = [[b.startOrb.x, b.startOrb.y]];
+  steps.set(`${b.startOrb.x},${b.startOrb.y}`, 0);
+  while (q.length) {
+    const [x, y] = q.shift()!;
+    const d = steps.get(`${x},${y}`)!;
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nx = x + dx, ny = y + dy, k = `${nx},${ny}`;
+      if (nx < 0 || ny < 0 || nx >= WIDTH || ny >= HEIGHT || steps.has(k) || b.isWall(nx, ny)) continue;
+      steps.set(k, d + 1);
+      q.push([nx, ny]);
+    }
+  }
+  const lines = hurt.map((u) => {
+    const s = steps.get(`${u.x},${u.y}`) ?? 99;
+    const turns = Math.max(1, Math.ceil(s / Math.max(1, u.stats.move)));
+    const near = Math.min(...foes.map((e) => Math.abs(e.x - u.x) + Math.abs(e.y - u.y)));
+    return `${b.heroOf(u).name.split(' ')[0]} is at ${Math.round((u.hp / u.maxHp) * 100)}% HP: the blue orb is ${s} steps away (${turns} turn${turns === 1 ? '' : 's'}), the nearest foe ${near} tile${near === 1 ? '' : 's'}.`;
+  });
+  return el('div', { class: 'warn' }, `Time to think about running. ${lines.join(' ')} The longer you wait, the harder the run.`);
+}
+
 function potionRow(b: Battle): HTMLElement | string {
   const pot = b.hero.potions;
   if (!pot || pot.heal + pot.mana === 0) return '';
@@ -1467,6 +1497,7 @@ function renderBattle(): void {
     selectedAbility ? el('div', { class: 'small', style: 'color:#e2b45a' }, `Choose a target for ${selectedAbility.name} (Esc to cancel).`) : '',
     h.hp > 0 && b.phase === 'player' ? abil : '',
     h.hp > 0 && b.phase === 'player' ? potionRow(b) : '',
+    runWarning(b),
     b.shrineReady() ? el('div', { class: 'row' }, el('span', { class: 'small' }, 'The shrine offers:'), ...b.shrine!.options.map((o, i) => button(o.label, () => { b.takeBlessing(i); render(); }, { cls: 'small' }))) : '',
     battleBag(b),
     controls,

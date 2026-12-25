@@ -26,7 +26,8 @@ test('fresh solo floor 1', () => {
     const b = w.enterTower();
     let running = false, res = 'stall';
     for (let t = 0; t < 300 && b.phase === 'player'; t++) {
-      if (!running && !b.bossDefeated && low(b) < 0.5) running = true;
+      if (!running && !b.bossDefeated && low(b) < 0.5 && process.env.POT === '1' && (b.hero.potions?.heal ?? 0) > 0 && b.selectHero(b.livingHeroes().sort((a, c) => a.hp / a.maxHp - c.hp / c.maxHp)[0].heroIdx!) && b.drinkPotion('heal')) { if (b.phase === 'player') b.endTurn(); continue; }
+      if (!running && !b.bossDefeated && low(b) < Number(process.env.RUN ?? 0.5)) running = true;
       if (running) { if (retreatTurn(b)) { res = 'fled'; break; } } else smartTurn(b);
     }
     if (b.phase === 'cleared') res = 'cleared'; if (b.phase === 'lost') res = running ? 'diedRunning' : 'diedFighting';

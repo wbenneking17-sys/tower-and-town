@@ -470,6 +470,8 @@ export class World {
       wish: 'wants to understand why the tower chose them', secret: 'remembers nothing before the light', lastTalkDay: -1,
     };
     p.hero = newHero(name, classFor(p, this.rng));
+    // The very first hero wakes with two healing potions in their pack.
+    if (isPlayer && id === 'player') p.hero.potions = { heal: 2, mana: 0 };
     if (isPlayer) this.playerId = id;
     return p;
   }
@@ -1636,7 +1638,8 @@ export class World {
     c.stacked = 0;
     c.nextWaveDay = null;
     c.cleansedCount = (c.cleansedCount ?? 0) + 1;
-    c.nextSpireDay = this.day + this.rng.int(NEXT_SPIRE_DAYS[0], NEXT_SPIRE_DAYS[1]);
+    // New corrupted towers will come with the world map; for now the slime simply recedes.
+    c.nextSpireDay = null;
     const t = this.foundTown(total);
     this.notices.push(`${cap(c.name)} is cleansed! Its fountain runs clear again with the ${total} Value you put in, and a new town can grow around it: ${t.name}. For now it is empty houses on the hills. Townsfolk may ask to move there.`);
     this.moments.push({ day: this.day, time: this.time, text: `${cap(c.name)} was cleansed, and ${t.name} was founded around its fountain.`, who: [this.playerId], big: true });

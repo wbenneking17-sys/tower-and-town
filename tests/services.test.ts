@@ -63,6 +63,7 @@ describe('building services', () => {
     const w = make();
     staff(w, 'alchemist', 'alchemist');
     w.player().coins = 500;
+    w.playerHero().potions = { heal: 0, mana: 0 };
     expect(w.buyPotion('heal').ok).toBe(true);
     expect(w.buyPotion('heal').ok).toBe(true);
     expect(w.buyPotion('mana').ok).toBe(true);

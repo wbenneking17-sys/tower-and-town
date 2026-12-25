@@ -28,7 +28,7 @@ describe('the second town', () => {
     expect(t.level).toBe(1);
     expect(w.residents(t.id)).toHaveLength(0);
     expect(t.buildings.map((b) => b.defId)).toEqual(['houses']);
-    expect(w.corrupt.nextSpireDay).toBeGreaterThanOrEqual(w.day + 18);
+    expect(w.corrupt.nextSpireDay).toBeNull();
   });
 
   it('nothing to deposit without killing the heart, and the open fountain closes at day\'s end', () => {
@@ -89,16 +89,11 @@ describe('the second town', () => {
     expect(t.heart).toBeNull();
   });
 
-  it('weeks after a cleansing a new corrupted tower takes root six hours from both towns', () => {
+  it('no new corrupted tower takes root after a cleansing (that waits for the world map)', () => {
     const w = make();
     cleanse(w, 13);
-    const first = w.corrupt.name;
-    const due = w.corrupt.nextSpireDay!;
-    while (w.day < due) { w.night = { threat: null }; w.endDay(); }
-    expect(w.corrupt.cleansed).toBe(false);
-    expect(w.corrupt.name).not.toBe(first);
-    expect(w.corrupt.hours).toBe(6);
-    expect(w.outposts[0].hours).toBe(6);
+    for (let i = 0; i < 50; i++) { w.night = { threat: null }; w.endDay(); }
+    expect(w.corrupt.cleansed).toBe(true);
   });
 
   it('a lived-in town at level 0 grows a heart when the slime reaches it, and falls if it is left', () => {
@@ -139,5 +134,11 @@ describe('NPC heroes and hearts', () => {
     }
     expect(tried).toBeGreaterThan(0);
     expect(killed).toBeGreaterThan(0);
+  });
+});
+
+describe('a new hero', () => {
+  it('the first hero wakes with two healing potions', () => {
+    expect(make().playerHero().potions).toEqual({ heal: 2, mana: 0 });
   });
 });
