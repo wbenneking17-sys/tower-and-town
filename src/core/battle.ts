@@ -314,6 +314,9 @@ export function difficultyFeel(d: number): string {
 /** Share of max HP and MP you recover on the stairs between floors when you keep climbing. */
 export const LANDING_REST = 0.3;
 
+/** Mana each hero gets back at the start of every turn: a little flat, plus a share of max mana. */
+export const MP_REGEN_FLAT = 2;
+export const MP_REGEN_SHARE = 0.06;
 export const WIDTH = 14;
 export const HEIGHT = 9;
 
@@ -1595,7 +1598,7 @@ export class Battle {
       h.acted = false;
       h.statuses.brace = false;
       for (const k of Object.keys(h.cooldowns)) h.cooldowns[k] = Math.max(0, h.cooldowns[k] - 1);
-      h.mp = Math.min(h.maxMp, h.mp + 1 + Math.floor(h.maxMp * 0.03));
+      h.mp = Math.min(h.maxMp, h.mp + MP_REGEN_FLAT + Math.floor(h.maxMp * MP_REGEN_SHARE));
       if (h.statuses.stun > 0) {
         h.statuses.stun -= 1;
         h.moved = true;

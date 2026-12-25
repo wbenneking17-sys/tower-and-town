@@ -311,6 +311,12 @@ function onTile(x: number, y: number): void {
 
 function tileAction(b: Battle, x: number, y: number): void {
   const name = b.hero.name.split(' ')[0];
+  if (selectedAbility?.id === 'attack') {
+    selectedAbility = null;
+    const t = b.unitAt(x, y);
+    if (!t || t.kind !== 'enemy' || !b.heroAttack(t.id)) message = 'Pick an enemy in reach.';
+    return;
+  }
   if (selectedAbility) {
     const ok = b.useAbility(selectedAbility.id, { x, y });
     if (!ok) message = selectedAbility.target === 'enemy' ? 'Pick an enemy in range.' : 'Pick a tile in range.';
@@ -326,6 +332,13 @@ function tileAction(b: Battle, x: number, y: number): void {
   } else {
     message = `${name} already moved this turn.`;
   }
+}
+
+/** The free basic attack, shown as the first ability: any enemy within the hero's reach, every turn. */
+function attackDef(b: Battle): AbilityDef {
+  const h = b.heroUnit();
+  return { id: 'attack', name: 'Attack', path: '', target: 'enemy', range: h.range, mana: 0, cooldown: 0,
+    description: `Free, every turn: hit an enemy within ${h.range} tile${h.range === 1 ? '' : 's'} for your weapon damage (about ${h.stats.dmg}). You can also just click an enemy in reach.` };
 }
 
 function onAbility(a: AbilityDef): void {
@@ -383,6 +396,7 @@ document.addEventListener('keydown', (e) => {
   const b = world?.battle;
   if (!b || b.phase !== 'player' || battleScene.isPlaying()) return;
   if (e.key === 'Escape') { selectedAbility = null; render(); }
+  if ((e.key === 'a' || e.key === 'A') && !b.heroActed) onAbility(attackDef(b));
   if (e.key === 'Tab') {
     e.preventDefault();
     const order = b.livingHeroes().map((u) => u.heroIdx!);
@@ -1544,7 +1558,12 @@ function renderBattle(): void {
   else if (b.bossOrb) status = 'The boss is down. Open the chest, then step on the gold orb to clear the floor.';
   else status = `Turn ${b.turn}. Every hero gets one Move and one Action each turn, in either order (attack, then step back is fine). Commanding ${b.hero.name.split(' ')[0]}${b.heroUnits().length > 1 ? ': Tab or click to switch' : ''}. Space ends the turn for everyone.`;
 
+  const atk = attackDef(b);
+  const atkUsable = b.phase === 'player' && !b.heroActed && h.hp > 0;
+  const atkBtn = button('', () => onAbility(atk), { disabled: !atkUsable, cls: selectedAbility?.id === 'attack' ? 'selected' : '', title: atk.description });
+  atkBtn.append(el('span', {}, 'A. Attack'), el('small', {}, atkUsable ? `free · range ${atk.range}` : 'Already acted'));
   const abil = el('div', { class: 'abilities' },
+    atkBtn,
     ...b.abilities().map((a, i) => {
       const st = b.abilityStatus(a);
       const btn = button('', () => onAbility(a), { disabled: !st.usable, cls: selectedAbility?.id === a.id ? 'selected' : '', title: `${a.description}${st.reason ? `\n${st.reason}` : ''}` });
