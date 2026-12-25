@@ -19,6 +19,7 @@ import { feeling, feelingWord, isAdult, moodWord, partnerOf, years } from './wor
 import type { Assignment, Gender, Person } from './world/people';
 import { BESTIARY, CHEST_SLOTS, TOWER_STAGES, WAVE_LEVEL, towerFloor, towerStage, pushRadius, DINNER, MEALS, SOAK_PRICE, SPAR_PRICE, TOWER_CLOSES, World, heroesNeeded, levelThreshold, upkeep, RISK_LABEL, riskStyle } from './world/world';
 import type { MealId, OutTown } from './world/world';
+import type { Land } from './world/region';
 
 const side = document.getElementById('side')!;
 const screen = document.getElementById('screen')!;
@@ -35,7 +36,9 @@ let message = '';
 let selectedAbility: AbilityDef | null = null;
 let selectedIds = new Set<string>();
 let bagOpen = false;
-let overlay: 'gear' | 'journal' | 'report' | null = null;
+let overlay: 'gear' | 'journal' | 'report' | 'map' | null = null;
+/** The place picked on the world map. */
+let mapPick: { x: number; y: number } | null = null;
 let confirmNewGame = false;
 /** A cursed item the player has been warned about once; equipping it again puts it on. */
 let cursedWarned: string | null = null;
@@ -416,6 +419,7 @@ function render(): void {
   if (w.election) return renderElection();
   if (overlay === 'gear') return renderGear();
   if (overlay === 'journal') return renderJournal();
+  if (overlay === 'map') return renderMap();
   return renderTown();
 }
 
@@ -571,15 +575,9 @@ function corruptionPanel(w: World): HTMLElement {
   return box;
 }
 
-/** The road from the corrupted tower to town, with the purple slime's front on it. */
+/** How far off the purple slime is, with a link to the map. */
 function slimeRoad(w: World): HTMLElement {
-  const c = w.corrupt;
-  const pct = (h: number) => `${Math.max(0, Math.min(100, (h / c.hours) * 100))}%`;
-  const fill = el('div', { class: 'slime-fill' });
-  fill.style.width = pct(w.slime());
-  const edge = el('div', { class: 'slime-edge', title: 'The fountain holds the slime back this far out' });
-  edge.style.left = pct(c.hours - pushRadius(w.town.level));
-  const road = el('div', { class: 'slime-road' }, fill, w.town.level > 0 ? edge : '', el('span', { class: 'slime-end left' }, 'Spire'), el('span', { class: 'slime-end right' }, 'Town'));
+  const mapBtn = button('See it on the map', () => { overlay = 'map'; mapPick = null; render(); }, { cls: 'small' });
   const away = w.slimeFromTown();
   const band = w.slimeBand();
   const text = band === 'inTown' ? 'The slime is in the streets. Anyone who fights here stands in it.'
@@ -589,7 +587,7 @@ function slimeRoad(w: World): HTMLElement {
   const hold = w.town.level > 0 ? ` The fountain holds it ${pushRadius(w.town.level).toFixed(2).replace(/\.?0+$/, '')} hours out.` : w.heart ? '' : ` Nothing holds it back: the fountain in about ${w.slimeNightsToFountain()} night${w.slimeNightsToFountain() === 1 ? '' : 's'}.`;
   const flee = w.anyoneFleesTonight();
   const fear = flee > 0 ? el('div', { class: 'warn' }, `Folk are frightened: about a ${Math.max(1, Math.round(flee * 100))}% chance a household flees tonight.`) : '';
-  return el('div', { class: 'stack tight' }, road, el('div', { class: 'tiny' }, text + hold + ' It drains HP from any hero who fights inside it, harder where it is thick.'), fear);
+  return el('div', { class: 'stack tight' }, el('div', { class: 'tiny' }, text + hold + ' It drains HP from any hero who fights inside it, harder where it is thick.'), fear, mapBtn);
 }
 
 function renderNoHeroes(): void {
@@ -840,6 +838,113 @@ function chestCard(w: World, hero: Hero, sel: Item[]): HTMLElement {
   return card;
 }
 
+// ---------- world map ----------
+
+const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
+const LAND_COLOR: Record<Land, string> = { meadow: '#5d7a45', hills: '#9a8a5a', forest: '#2f5a3a', marsh: '#4f6a5e', river: '#4f86b8' };
+
+function renderMap(): void {
+  const w = world!;
+  side.hidden = false;
+  const r = w.region();
+  const S = 22;
+  const cv = el('canvas', { width: String(r.w * S), height: String(r.h * S), class: 'world-map' });
+  const g = cv.getContext('2d')!;
+  const slime = w.slimeMap();
+  const c = w.corrupt;
+  const towns: Array<{ id: string | null; name: string; level: number; pos: { x: number; y: number }; fallen?: boolean }> = [
+    { id: null, name: w.town.name, level: w.town.level, pos: r.home },
+    ...w.outposts.filter((t) => t.pos).map((t) => ({ id: t.id, name: t.name, level: t.level, pos: t.pos!, fallen: t.fallen })),
+  ];
+  const here = w.player().townId ?? null;
+  for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) {
+    const i = y * r.w + x;
+    g.fillStyle = LAND_COLOR[r.land[i]];
+    g.fillRect(x * S, y * S, S, S);
+    if (r.land[i] === 'forest') { g.fillStyle = '#244a2e'; g.beginPath(); g.arc(x * S + S * 0.35, y * S + S * 0.45, S * 0.22, 0, 7); g.arc(x * S + S * 0.68, y * S + S * 0.62, S * 0.18, 0, 7); g.fill(); }
+    if (r.land[i] === 'hills') { g.fillStyle = '#b5a46c'; g.beginPath(); g.moveTo(x * S + 3, y * S + S - 5); g.lineTo(x * S + S / 2, y * S + 5); g.lineTo(x * S + S - 3, y * S + S - 5); g.fill(); }
+    if (r.land[i] === 'marsh') { g.fillStyle = '#6f9aa0'; g.fillRect(x * S + 4, y * S + 8, S - 10, 3); g.fillRect(x * S + 8, y * S + 14, S - 12, 3); }
+  }
+  // roads: join neighbouring road squares
+  g.strokeStyle = '#c9b88a'; g.lineWidth = 4; g.lineCap = 'round';
+  for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) {
+    if (!r.road[y * r.w + x]) continue;
+    for (const [dx, dy] of [[1, 0], [0, 1], [1, 1], [1, -1]]) {
+      const nx = x + dx, ny = y + dy;
+      if (nx >= r.w || ny < 0 || ny >= r.h || !r.road[ny * r.w + nx]) continue;
+      if (dx && dy && (r.road[y * r.w + nx] || r.road[ny * r.w + x])) continue;
+      g.beginPath(); g.moveTo(x * S + S / 2, y * S + S / 2); g.lineTo(nx * S + S / 2, ny * S + S / 2); g.stroke();
+    }
+  }
+  // the purple slime
+  for (let i = 0; i < slime.length; i++) {
+    if (slime[i] <= 0) continue;
+    const x = i % r.w, y = (i - x) / r.w;
+    g.fillStyle = `rgba(138, 63, 181, ${(0.3 + slime[i] * 0.45).toFixed(2)})`;
+    g.fillRect(x * S, y * S, S, S);
+  }
+  // fountains' clear circles
+  for (const t of towns) {
+    if (t.fallen || t.level <= 0) continue;
+    g.strokeStyle = 'rgba(191, 224, 255, 0.45)'; g.lineWidth = 2;
+    g.beginPath(); g.arc(t.pos.x * S + S / 2, t.pos.y * S + S / 2, 0.75 * t.level * S, 0, 7); g.stroke();
+  }
+  // the corrupted tower
+  if (c.pos && !c.cleansed) {
+    const X = c.pos.x * S + S / 2, Y = c.pos.y * S + S / 2;
+    g.fillStyle = '#2a1636'; g.beginPath(); g.moveTo(X - 6, Y + 9); g.lineTo(X, Y - 11); g.lineTo(X + 6, Y + 9); g.fill();
+    g.strokeStyle = '#c07ae0'; g.lineWidth = 1.5; g.stroke();
+  }
+  // towns
+  g.font = 'bold 12px system-ui, sans-serif'; g.textAlign = 'center';
+  for (const t of towns) {
+    const X = t.pos.x * S + S / 2, Y = t.pos.y * S + S / 2;
+    g.fillStyle = t.fallen ? '#555' : '#e2b45a';
+    g.fillRect(X - 7, Y - 7, 14, 14);
+    g.strokeStyle = t.id === here ? '#fff3d0' : '#2a2210'; g.lineWidth = t.id === here ? 3 : 1.5; g.strokeRect(X - 7, Y - 7, 14, 14);
+    g.fillStyle = '#1a1408'; g.fillText(String(t.level), X, Y + 4);
+    g.fillStyle = '#f4ecd8'; g.fillText(t.name, X, Y - 11);
+  }
+  if (c.pos && !c.cleansed) { g.fillStyle = '#e8c8f4'; g.fillText(cap(c.name), c.pos.x * S + S / 2, c.pos.y * S - 6); }
+  if (mapPick) { g.strokeStyle = '#fff3d0'; g.lineWidth = 2; g.strokeRect(mapPick.x * S + 1, mapPick.y * S + 1, S - 2, S - 2); }
+  cv.addEventListener('click', (e) => {
+    const b = cv.getBoundingClientRect();
+    const x = Math.floor(((e.clientX - b.left) / b.width) * r.w), y = Math.floor(((e.clientY - b.top) / b.height) * r.h);
+    mapPick = { x, y };
+    render();
+  });
+  // what's at the picked square
+  const card = el('div', { class: 'card stack tight' });
+  if (mapPick) {
+    const p = mapPick;
+    const i = p.y * r.w + p.x;
+    const t = towns.find((q) => Math.abs(q.pos.x - p.x) <= 0 && Math.abs(q.pos.y - p.y) <= 0);
+    const landName: Record<Land, string> = { meadow: 'River meadow', hills: 'Hills', forest: 'Forest', marsh: 'Marsh', river: 'The river' };
+    if (t) {
+      card.append(el('h3', {}, `${t.name} · level ${t.level}${t.fallen ? ' (fallen)' : ''}`));
+      if (t.id === here) card.append(el('div', { class: 'small' }, 'You are here.'));
+      else if (!t.fallen) {
+        const can = w.canTravel();
+        const hrs = w.legHours(here, t.id), days = w.legDays(here, t.id);
+        card.append(el('div', { class: 'small' }, `${hrs} hours away: ${days > 1 ? 'two days on the road, with a night camped by the way' : 'a day on the road'}.`));
+        card.append(button(can.ok ? `Travel to ${t.name}` : can.reason ?? 'Not now', () => { w.travelTo(t.id); overlay = null; selected = null; message = ''; tripSummary = []; saveWorld(); render(); }, { cls: 'small', disabled: !can.ok }));
+      }
+    } else if (c.pos && !c.cleansed && c.pos.x === p.x && c.pos.y === p.y) {
+      card.append(el('h3', {}, cap(c.name)), el('div', { class: 'small' }, `A ${TOWER_STAGES[towerStage(c.age)]} corrupted tower, ${c.hours} hours of slime from ${w.town.name}. Its troops fight like floor ${towerFloor(c.age)}. Raid it from town.`));
+    } else {
+      card.append(el('h3', {}, `${landName[r.land[i]]}${r.road[i] ? ', on the road' : ''}`));
+      if (slime[i] > 0) card.append(el('div', { class: 'small' }, 'Purple slime lies over the land here. Anyone who fights in it loses HP each turn.'));
+    }
+  } else card.append(el('div', { class: 'tiny' }, 'Click a town, the corrupted tower or any square of land.'));
+  showScreen(
+    el('div', { class: 'row spread' }, el('h1', {}, 'The region'), button('Back to town', () => { overlay = null; render(); })),
+    el('p', { class: 'muted' }, 'Each square is about an hour of road. The slime spreads from the corrupted tower: quicker through forest and marsh, slower over hills, and the river holds it back. Each fountain keeps it off in a circle that widens with the town\'s level.'),
+    cv,
+    card,
+  );
+  renderTownSide();
+}
+
 // ---------- journal ----------
 
 function renderJournal(): void {
@@ -902,6 +1007,7 @@ function renderTownSide(): void {
   parts.push(el('div', { class: 'row' },
     button('Gear and bag', () => { overlay = overlay === 'gear' ? null : 'gear'; message = ''; render(); }, { cls: `small${overlay === 'gear' ? ' selected' : ''}` }),
     button('Journal', () => { overlay = overlay === 'journal' ? null : 'journal'; render(); }, { cls: `small${overlay === 'journal' ? ' selected' : ''}` }),
+    button('Map', () => { overlay = overlay === 'map' ? null : 'map'; mapPick = null; render(); }, { cls: `small${overlay === 'map' ? ' selected' : ''}` }),
   ));
 
   if (w.notices.length) {
@@ -1190,7 +1296,7 @@ function townsCard(w: World): HTMLElement {
   const can = w.canTravel();
   const row = (name: string, id: string | null, line: string) => el('div', { class: 'stack tight' },
     el('div', { class: 'small' }, el('b', {}, name), id === here ? ' (you are here)' : '', ` · ${line}`),
-    id !== here ? button(can.ok ? `Travel to ${name} (takes the day)` : can.reason ?? 'Not now', () => { w.travelTo(id); selected = null; overlay = null; message = ''; tripSummary = []; saveWorld(); render(); }, { cls: 'small', disabled: !can.ok }) : '');
+    id !== here ? button(can.ok ? `Travel to ${name} (${w.legHours(here, id)} hours, ${w.legDays(here, id) > 1 ? 'two days' : 'a day'})` : can.reason ?? 'Not now', () => { w.travelTo(id); selected = null; overlay = null; message = ''; tripSummary = []; saveWorld(); render(); }, { cls: 'small', disabled: !can.ok }) : '');
   box.append(row(w.town.name, null, `level ${w.town.level}, fountain ${w.town.reserve}, ${w.living().filter((p) => !p.isPlayer).length} people`));
   for (const t of w.outposts) {
     if (t.fallen) { box.append(el('div', { class: 'tiny warn' }, `${t.name} fell to the corruption.`)); continue; }

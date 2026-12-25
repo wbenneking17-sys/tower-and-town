@@ -173,3 +173,4 @@ select { background: #111318; color: var(--text); border: 1px solid var(--line);
 #sound .sound-row { display: grid; grid-template-columns: 52px 1fr; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
 #sound .sound-row input { width: 100%; accent-color: var(--gold); }
 #sound .sound-panel button { text-align: center; }
+.world-map { display: block; max-width: 100%; height: auto; border-radius: 6px; margin: 8px 0; cursor: pointer; image-rendering: auto; }

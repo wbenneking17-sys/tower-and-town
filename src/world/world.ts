@@ -21,6 +21,8 @@ import type { Assignment, Gender, Person } from './people';
 import { helpReveal, talk } from './talk';
 import { buildTownMap, nightGround } from './townmap';
 import type { NightGround, TownMap } from './townmap';
+import { crowDist, generateRegion, placeTower, slimeField, travelField } from './region';
+import type { Pt, Region } from './region';
 
 export const SAVE_VERSION = 2;
 export const DAY_START = 6 * 60;
@@ -114,6 +116,10 @@ export interface CorruptTower {
   nextSpireDay?: number | null;
   /** How many corrupted towers have been cleansed. */
   cleansedCount?: number;
+  /** Where it stands on the world map. */
+  pos?: Pt;
+  /** How far its slime field reaches over the map, in hours of slime from the tower (for the map). */
+  reach?: number;
 }
 
 /** How close the slime is to town. */
@@ -163,6 +169,8 @@ export interface OutTown {
   fallen?: boolean;
   /** What happened there last night. */
   news?: string[];
+  /** Where it stands on the world map: where its corrupted tower stood. */
+  pos?: Pt;
 }
 
 /** What the map and side panel need to draw the town you are in. */
@@ -170,6 +178,9 @@ export interface TownView {
   id: string | null; name: string; level: number; reserve: number; buildings: Array<Building & { addedAt: number }>; people: Person[];
   fromTown: number; depth: number; hill: boolean; map: TownMap; heart: FountainHeart | null;
 }
+
+/** Where you are while camped between towns on a two-day leg. */
+const ROAD = '__road';
 
 /** A townsperson asking to move to another town. */
 export interface SettlerOffer { personId: string; townId: string; until: number }
@@ -455,7 +466,17 @@ export class World {
     for (const p of w.people) if (!p.isPlayer) p.feelings[w.playerId] = Math.round(5 + p.personality.warmth * 10);
     w.restockMarket();
     w.party = [w.playerId];
+    w.placeFirstTower(4);
     return w;
+  }
+
+  /** Puts the corrupted tower on the map about this many hours of slime from town. */
+  private placeFirstTower(hours: number, keepHours = false): void {
+    const r = this.region();
+    const c = this.corrupt;
+    c.pos = placeTower(r, hours, this.seed);
+    if (!keepHours) c.hours = Math.max(2, Math.round(slimeField(r, c.pos)[r.home.y * r.w + r.home.x] * 10) / 10);
+    c.reach ??= this.slime();
   }
 
   /** The tower spawns a new hero. */
@@ -513,6 +534,60 @@ export class World {
   playerTown(): OutTown | null {
     const id = this.player().townId;
     return id ? this.outposts.find((t) => t.id === id) ?? null : null;
+  }
+
+  private regionCache: Region | null = null;
+  /** The world map, drawn from the world's seed (the same seed always draws the same land). */
+  region(): Region {
+    return (this.regionCache ??= generateRegion(this.seed));
+  }
+
+  /** Where a town of yours stands on the map (null = the first town). */
+  townPos(townId: string | null): Pt {
+    if (!townId) return this.region().home;
+    return this.outpost(townId).pos ?? this.region().home;
+  }
+
+  /** Hours of travel between two of your towns on the map. */
+  legHours(from: string | null, to: string | null): number {
+    const a = this.townPos(from), b = this.townPos(to);
+    const r = this.region();
+    const slime = this.slimeMap();
+    const f = travelField(r, a, (i) => slime[i] > 0);
+    return Math.round(f[b.y * r.w + b.x] * 10) / 10;
+  }
+
+  /** Days a leg takes: a day for 12 hours of road or less, two for more. */
+  legDays(from: string | null, to: string | null): number {
+    return this.legHours(from, to) > 12 ? 2 : 1;
+  }
+
+  /** How thick the slime lies on each map square, 0 where there is none. Shaped by the land, held off each of
+   *  your towns as far as that town's own fountain holds it. */
+  slimeMap(): Float32Array {
+    const r = this.region();
+    const out = new Float32Array(r.w * r.h);
+    const c = this.corrupt;
+    const reach = c.reach ?? this.slime();
+    if (!c.pos || reach <= 0) return out;
+    const field = slimeField(r, c.pos);
+    const towns: Array<{ pos: Pt; clear: number; depth: number }> = [
+      { pos: r.home, clear: c.cleansed ? 0 : this.slimeFromTown(), depth: c.cleansed ? 0 : this.slimeDepthAtTown() },
+      ...this.outposts.filter((t) => !t.fallen && t.pos).map((t) => ({ pos: t.pos!, clear: c.cleansed ? 0 : Math.max(0, t.hours - t.slime), depth: c.cleansed ? 0 : Math.max(0, t.slime - t.hours) })),
+    ];
+    for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) {
+      const i = y * r.w + x;
+      const d = field[i];
+      if (d > reach) continue;
+      let v = Math.min(1, 0.25 + (reach - d) / 4);
+      for (const t of towns) {
+        const cd = crowDist({ x, y }, t.pos);
+        if (t.depth > 0 && cd < 1) { v = Math.max(0.2, Math.min(1, t.depth)); break; }
+        if (cd < t.clear + 0.5) { v = 0; break; }
+      }
+      out[i] = v;
+    }
+    return out;
   }
 
   /** The heart over the fountain of the town you are in. */
@@ -1605,6 +1680,7 @@ export class World {
       c.age = Math.max(0, c.age - 20);
       c.lastRaidDay = this.day;
       c.slime = Math.max(0, this.slime() - 1.5);
+      c.reach = Math.max(0, (c.reach ?? c.slime) - 1.5);
       c.exposedUntil = this.day;
       if (c.nextWaveDay !== null) c.nextWaveDay += 7;
       this.notices.push(`The heart of ${c.name} is down, and its fountain lies open in front of you. Deposit anything at all from your bag there before you leave and the tower is cleansed for good: a new town starts with what you put in. Leave it, and the heart grows back.`);
@@ -1613,6 +1689,7 @@ export class World {
       c.age = Math.max(0, c.age - 3);
       c.lastRaidDay = this.day;
       c.slime = Math.max(0, this.slime() - 0.25);
+      c.reach = Math.max(0, (c.reach ?? c.slime) - 0.25);
       this.notices.push(`You cleared the outskirts of ${c.name}. It and its slime shrink back a little.`);
     } else if (this.raid === 'fountainHeart' && b.phase === 'cleared' && this.heartHere()) {
       const h = this.heartHere()!;
@@ -1660,7 +1737,7 @@ export class World {
     const t: OutTown = {
       id: `town-${n + 1}`, name: OUTPOST_NAMES[n % OUTPOST_NAMES.length] + (n >= OUTPOST_NAMES.length ? ` ${Math.floor(n / OUTPOST_NAMES.length) + 1}` : ''),
       level: L, reserve: value, lifetimeDeposits: value, buildings: [], peak: Math.max(1, L), founded: this.day,
-      hours: 6, slime: 0, heart: null, nightsUnguarded: 0,
+      hours: 6, slime: 0, heart: null, nightsUnguarded: 0, pos: this.corrupt.pos ? { ...this.corrupt.pos } : undefined,
     };
     this.outpostBuildings(t);
     this.outposts.push(t);
@@ -1697,12 +1774,22 @@ export class World {
     if ((me.townId ?? null) === townId) return;
     const dest = townId ? this.outpost(townId) : null;
     if (dest?.fallen) throw new Error('That town is gone.');
+    const days = this.legDays(me.townId ?? null, townId);
+    const hours = this.legHours(me.townId ?? null, townId);
     this.climbedToday = true;
     this.party = [this.playerId];
     this.spend(Math.max(0, DINNER - this.time));
+    if (days > 1) {
+      // A night camped by the road: neither town has you.
+      me.townId = ROAD;
+      this.endDay();
+      if ((this.phase as WorldPhase) !== 'town') return;
+      this.climbedToday = true;
+      this.spend(Math.max(0, DINNER - this.time));
+    }
     if (townId) me.townId = townId;
     else delete me.townId;
-    this.notices.push(`A long day on the road. You reach ${dest ? dest.name : this.town.name} as the lamps are lit.`);
+    this.notices.push(`${days > 1 ? `Two long days on the road (${hours} hours), with a night camped by the way.` : `A long day on the road (${hours} hours).`} You reach ${dest ? dest.name : this.town.name} as the lamps are lit.`);
   }
 
   /** Name, level and fountain of the town you are in. */
@@ -1741,11 +1828,27 @@ export class World {
     const name = NEXT_SPIRES[(n - 1) % NEXT_SPIRES.length];
     this.corrupt = {
       name, hours: 6, age: 10, lastRaidDay: this.day, stacked: 0, nextWaveDay: null, lastWaveDay: null, exposedUntil: 0, cleansePaid: 0,
-      cleansed: false, slime: SLIME_START, slimeBand: 'far', cleansedCount: n, nextSpireDay: null,
+      cleansed: false, slime: SLIME_START, slimeBand: 'far', cleansedCount: n, nextSpireDay: null, reach: SLIME_START,
     };
-    for (const t of this.outposts) if (!t.fallen) { t.hours = 6; t.slime = SLIME_START; t.slimeBand = 'far'; }
+    this.placeSpire(6);
+    for (const t of this.outposts) if (!t.fallen) { t.hours = this.slimeHoursTo(t.pos); t.slime = SLIME_START; t.slimeBand = 'far'; }
     this.notices.push(`Travellers bring bad news: a new corrupted tower, ${name}, has taken root in the wilds, about six hours from ${this.outposts.some((t) => !t.fallen) ? 'each of your towns' : this.town.name}. Its slime will start to spread.`);
     this.moments.push({ day: this.day, time: this.time, text: `${cap(name)} took root.`, who: [], big: true });
+  }
+
+  /** Places a later corrupted tower away from every town, about this many hours of slime from the first. */
+  private placeSpire(hours: number): void {
+    const r = this.region();
+    const c = this.corrupt;
+    c.pos = placeTower(r, hours, this.seed ^ Math.imul(this.day, 0x9e3779b1), [r.home, ...this.outposts.map((t) => t.pos).filter((p): p is Pt => !!p)]);
+    c.hours = Math.max(2, this.slimeHoursTo(r.home));
+  }
+
+  /** Hours of slime from the corrupted tower to a spot. */
+  private slimeHoursTo(p?: Pt): number {
+    const r = this.region();
+    if (!p || !this.corrupt.pos) return 6;
+    return Math.round(slimeField(r, this.corrupt.pos)[p.y * r.w + p.x] * 10) / 10;
   }
 
   /** A night in a town you are not living in (or are): its heroes climb and guard, its fountain pays upkeep, the
@@ -2018,6 +2121,9 @@ export class World {
       else s = Math.min(edge, s + spread);
     }
     c.slime = Math.round(s * 1000) / 1000;
+    // Away from the towns, the field keeps spreading over the land; a cleansed tower's field recedes.
+    const reach = c.reach ?? c.slime;
+    c.reach = Math.round((c.cleansed ? Math.max(0, reach - 0.25) : Math.min(60, Math.max(reach, c.slime) + slimeSpread(c.age, this.day - c.lastRaidDay))) * 1000) / 1000;
     if (!c.cleansed && t.level <= 0 && s >= c.hours && !this.heart) {
       this.growHeart('The purple slime has crept over the empty fountain.');
     }
@@ -2867,6 +2973,17 @@ export class World {
       w.town.peak = Math.max(1, w.town.level);
       if (w.town.reserve < levelThreshold(w.town.level)) w.town.reserve += levelThreshold(w.town.level);
     }
+    // Older saves had no world map: draw one around them, keeping the distance the slime already had to come.
+    if (!w.corrupt.pos) {
+      if (w.corrupt.cleansedCount && !w.corrupt.cleansed) {
+        // A later tower: the first one's spot is where the first new town stands.
+        const first = placeTower(w.region(), 4, w.seed);
+        w.outposts.forEach((t, k) => { t.pos ??= k === 0 ? first : placeTower(w.region(), 6, w.seed + k, [first, w.region().home]); });
+        w.corrupt.pos = placeTower(w.region(), w.corrupt.hours, w.seed ^ 0x77, [w.region().home, ...w.outposts.map((t) => t.pos!)]);
+      } else w.placeFirstTower(w.corrupt.hours, true);
+      w.corrupt.reach ??= w.slime();
+    }
+    w.outposts.forEach((t, k) => { t.pos ??= k === 0 ? { ...w.corrupt.pos! } : placeTower(w.region(), 6, w.seed + k, [w.region().home]); });
     w.party = [w.playerId];
     // A save made mid-fight goes straight back into it. If it can't be rebuilt, you are home for dinner.
     if (w.phase === 'tower') {
